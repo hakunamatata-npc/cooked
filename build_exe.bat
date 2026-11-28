@@ -1,0 +1,60 @@
+@echo off
+rem ======================================================================
+rem  SchoolScanner reproducible Windows build
+rem   1. venv + pinned deps   2. icon   3. headless pipeline tests
+rem   4. PyInstaller (onedir + onefile)   5. run self-test inside both .exe
+rem ======================================================================
+setlocal EnableExtensions
+cd /d "%~dp0"
+rem "build_exe.bat verify" re-runs only the binary verification step.
+if /i "%~1"=="verify" goto :verify
+
+set "VENV=%~dp0.venv"
+if not exist "%VENV%\Scripts\python.exe" if exist "%~dp0..\.venv\Scripts\python.exe" set "VENV=%~dp0..\.venv"
+if not exist "%VENV%\Scripts\python.exe" (
+    echo [1/5] Creating virtual environment...
+    py -3.12 -m venv "%VENV%" 2>nul || python -m venv "%VENV%" || goto :fail
+)
+set "PY=%VENV%\Scripts\python.exe"
+
+echo [1/5] Installing pinned dependencies...
+"%PY%" -m pip install --disable-pip-version-check -q -r requirements.txt || goto :fail
+
+echo [2/5] Generating icon...
+"%PY%" tools\make_icon.py || goto :fail
+
+echo [3/5] Running headless pipeline tests...
+"%PY%" test_pipeline.py || goto :fail
+
+echo [4/5] Building executables with PyInstaller...
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN SchoolScanner.spec || goto :fail
+
+:verify
+echo [5/5] Verifying compiled binaries...
+rem Verify from a short path: deeply nested folders can exceed Windows' 260-char MAX_PATH
+rem for the bundled DLLs (the same advice applies to where users unzip the folder build).
+rem robocopy (unlike xcopy) copes with long source paths; exit codes < 8 mean success.
+set "VERIFY=%TEMP%\ssverify"
+if exist "%VERIFY%" rmdir /s /q "%VERIFY%"
+robocopy "dist\SchoolScanner" "%VERIFY%\SchoolScanner" /E /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto :fail
+robocopy "dist" "%VERIFY%" "SchoolScanner_Standalone.exe" /NFL /NDL /NJH /NJS /NP >nul
+if errorlevel 8 goto :fail
+start "" /wait "%VERIFY%\SchoolScanner\SchoolScanner.exe" --selftest "%VERIFY%\onedir"
+if errorlevel 1 goto :fail_verify
+if not exist "%VERIFY%\onedir\selftest_scan.pdf" goto :fail_verify
+start "" /wait "%VERIFY%\SchoolScanner_Standalone.exe" --selftest "%VERIFY%\onefile"
+if errorlevel 1 goto :fail_verify
+if not exist "%VERIFY%\onefile\selftest_scan.pdf" goto :fail_verify
+
+echo.
+echo BUILD OK
+echo   dist\SchoolScanner_Standalone.exe
+echo   dist\SchoolScanner\SchoolScanner.exe
+exit /b 0
+
+:fail_verify
+echo Self-test of the compiled .exe failed - see %VERIFY%\*\selftest_result.json
+:fail
+echo BUILD FAILED
+exit /b 1

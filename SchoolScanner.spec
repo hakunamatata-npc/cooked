@@ -1,0 +1,41 @@
+# -*- mode: python ; coding: utf-8 -*-
+# Builds BOTH outputs from one analysis:
+#   dist/SchoolScanner/SchoolScanner.exe   fast-launch portable folder (onedir)
+#   dist/SchoolScanner_Standalone.exe      single self-extracting file (onefile)
+import os
+
+ROOT = os.path.abspath(SPECPATH)
+
+datas = [
+    (os.path.join(ROOT, "ui", "styles.qss"), "ui"),
+    (os.path.join(ROOT, "ui", "icon.png"), "ui"),
+    (os.path.join(ROOT, "ui", "icon.ico"), "ui"),
+]
+
+excludes = [
+    "tkinter", "_tkinter", "matplotlib", "IPython", "pytest", "pandas",
+    "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtSql",
+    "PySide6.QtTest", "PySide6.QtXml", "PySide6.QtOpenGL", "PySide6.QtDBus",
+    "scipy.optimize", "scipy.integrate", "scipy.interpolate", "scipy.signal", "scipy.stats",
+    "scipy.sparse.linalg", "scipy.spatial", "scipy.io",
+]
+
+a = Analysis(
+    [os.path.join(ROOT, "main.py")],
+    pathex=[ROOT],
+    datas=datas,
+    hiddenimports=["scipy.ndimage"],
+    excludes=excludes,
+    noarchive=False,
+    optimize=1,
+)
+pyz = PYZ(a.pure)
+
+icon = os.path.join(ROOT, "ui", "icon.ico")
+version_kw = dict(console=False, disable_windowed_traceback=False, icon=icon, upx=False)
+
+exe_dir = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SchoolScanner", **version_kw)
+coll = COLLECT(exe_dir, a.binaries, a.datas, strip=False, upx=False, name="SchoolScanner")
+
+exe_one = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="SchoolScanner_Standalone",
+              runtime_tmpdir=None, **version_kw)
