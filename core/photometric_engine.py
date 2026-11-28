@@ -29,7 +29,7 @@ import numpy as np
 from .imgutils import odd, smoothstep, to_gray
 
 REF_LONG = 2000.0
-PROFILES = ("color", "pencil", "bw", "original")
+PROFILES = ("natural", "color", "pencil", "bw", "original")
 
 
 @dataclass
@@ -53,6 +53,7 @@ class EnhanceParams:
     stroke_weight: float = -1.0     # px @ REF_LONG; < 0 thinner strokes, > 0 bolder
     lines: str = "fade"             # ruled/grid lines: keep | fade | remove
     ai_strength: float = 1.0        # offline AI handwriting enhancer (deblur + thin), 0 = off
+    deblur: bool = True             # measured-blur Richardson-Lucy deconvolution (Natural Color)
     brightness: float = 0.0         # manual override, -100..100
     contrast: float = 0.0           # manual override, -100..100
 
@@ -305,6 +306,109 @@ def apply_brightness_contrast(img: np.ndarray, brightness: float, contrast: floa
     return np.clip(out, 0, 255).astype(np.uint8)
 
 
+# --------------------------------------------------------------------------- deblurring
+def estimate_blur_sigma(gray_u8: np.ndarray, probe: float = 1.5) -> float:
+    """Gaussian blur radius of the page, measured on its own edges (re-blur ratio method).
+
+    For an edge blurred by sigma, re-blurring with `probe` lowers its gradient peak by
+    R = sqrt((sigma^2 + probe^2) / sigma^2), so sigma = probe / sqrt(R^2 - 1). The
+    median over strong edges is robust to texture and noise (Zhuo & Sim, 2011).
+    """
+    h, w = gray_u8.shape
+    s = min(1.0, 1400.0 / max(h, w))
+    if s < 1:                                         # measure at a fixed scale, report at page scale
+        gray_u8 = cv2.resize(gray_u8, (round(w * s), round(h * s)), interpolation=cv2.INTER_AREA)
+    g = gray_u8.astype(np.float32)
+    edges = cv2.Canny(gray_u8, 40, 120) > 0
+    m1 = cv2.magnitude(cv2.Sobel(g, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(g, cv2.CV_32F, 0, 1, ksize=3))
+    gb = cv2.GaussianBlur(g, (0, 0), probe)
+    m2 = cv2.magnitude(cv2.Sobel(gb, cv2.CV_32F, 1, 0, ksize=3), cv2.Sobel(gb, cv2.CV_32F, 0, 1, ksize=3))
+    sel = edges & (m1 > 40)
+    if sel.sum() < 200:
+        return 0.0
+    R = m1[sel] / np.maximum(m2[sel], 1e-3)
+    R = R[(R > 1.02) & (R < 8.0)]
+    if R.size < 200:
+        return 0.0
+    raw = float(np.median(probe / np.sqrt(R * R - 1.0)))
+    # Calibrated on rendered handwriting blurred by known Gaussians (sigma 0..2.6 px):
+    # anti-aliased sharp strokes already read ~0.6 (Sobel + stroke width), and thin
+    # strokes compress the scale, so true sigma ~= 2.3 * (raw - 0.6).
+    sig = max(0.0, 2.3 * (raw - 0.6))
+    return float(np.clip(sig / s, 0.0, 6.0))
+
+
+def deconvolve_rl(img: np.ndarray, sigma: float, iters: int = 12) -> np.ndarray:
+    """Richardson-Lucy deconvolution with a Gaussian PSF, halo-clamped.
+
+    img: float32 in ~[0, 1] (paper ~1). Bright overshoot ("ringing" above the paper
+    level) is clamped to the local maximum of the input; darkening of strokes is allowed.
+    """
+    x = np.clip(img, 1e-3, 1.5).astype(np.float32)
+    est = x.copy()
+    for _ in range(iters):
+        c = cv2.GaussianBlur(est, (0, 0), sigma)
+        est *= cv2.GaussianBlur(x / np.maximum(c, 1e-3), (0, 0), sigma)
+    k = odd(2 * sigma + 1, 3)
+    hi = cv2.dilate(x, np.ones((k, k), np.uint8)) + 0.02
+    lo = cv2.erode(x, np.ones((k, k), np.uint8)) - 0.35
+    return np.clip(np.clip(est, lo, hi), 0.0, 1.2)
+
+
+NATURAL_AI_SHARE = 0.3          # AI share on top of deconvolution (best fidelity, measured)
+NATURAL_STROKE_ZERO = -1.0      # slider value that means "no thinning" in Natural Color
+
+
+def enhance_natural(page_bgr: np.ndarray, p: "EnhanceParams", f: float, use_ai: bool, debug: dict):
+    """Natural Color: keeps every colour (paper, ink, highlighter, grid, margin).
+
+    Processing happens on luminance normalised by the illumination field (paper ~1):
+    measured-blur Richardson-Lucy deconvolution does the real deblurring, the AI ink
+    enhancer adds a gentle 30 % polish (more drifts from the true stroke shapes), and
+    faint ink is darkened. The new luminance is applied to the photo as a per-pixel
+    gain on all three channels - exactly how light acts on a surface - so hue AND
+    saturation are preserved, also where shadows are lifted. The page is re-lit with its
+    own paper brightness (Shadow-removal slider), never bleached to white.
+    """
+    bgr = page_bgr.astype(np.float32)
+    Y8 = cv2.cvtColor(page_bgr, cv2.COLOR_BGR2GRAY)
+    Y = Y8.astype(np.float32)
+    field = estimate_illumination(Y8)
+    paper = float(np.percentile(Y[::4, ::4], 85))
+    Rn = Y / field                                            # paper ~1
+    sigma = estimate_blur_sigma(Y8) if p.deblur else 0.0
+    debug["blur_sigma"] = round(sigma, 2)
+    if sigma >= 0.6:
+        iters = int(np.clip(6 + 5 * sigma, 8, 25))
+        Rn = deconvolve_rl(Rn, min(sigma, 4.0), iters)
+        debug["deblur_iters"] = iters
+    R8 = np.clip(Rn * 255.0, 0, 255).astype(np.uint8)
+    if p.lines == "remove":
+        R8, debug["lines"] = suppress_lines(R8, R8, "remove")
+    if use_ai:
+        from .ink_ai import enhance_ink
+        R8, debug["ai"] = enhance_ink(R8, p.ai_strength * NATURAL_AI_SHARE)
+    R8 = adjust_stroke_weight(R8, (p.stroke_weight - NATURAL_STROKE_ZERO) * f)
+    R8 = ink_black_point(R8, target=45.0, max_gain=1.8)
+    Rn2 = R8.astype(np.float32) / 255.0
+    s = float(np.clip(p.illum_strength, 0.0, 1.0))
+    light = field * (1.0 - s) + paper * s
+    Y_out = Rn2 * light
+    gain = np.clip(Y_out / np.maximum(Y, 1.0), 0.1, 4.0)
+    out = bgr * gain[:, :, None]
+    # Where a blur halo became paper again, give it the paper's own colour (otherwise a
+    # faint coloured fringe of the ink would remain).
+    Rn0 = np.clip(Y / field, 0, 1)
+    wpap = np.clip((Rn2 - Rn0) / np.maximum(1.0 - Rn0, 0.05), 0.0, 1.0)
+    paper_mask = Rn0 > 0.92
+    if paper_mask.any():
+        chroma = np.median((bgr / np.maximum(Y, 1.0)[:, :, None])[paper_mask][::7], axis=0)
+        out = out * (1 - wpap[:, :, None]) + (Y_out[:, :, None] * chroma[None, None, :]) * wpap[:, :, None]
+    debug["illumination"] = field
+    debug["reflectance"] = R8
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
 # --------------------------------------------------------------------------- pipeline
 def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
     """Run the selected profile. Returns (output image, debug dict).
@@ -327,6 +431,10 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
         out = apply_brightness_contrast(page_bgr, p.brightness, p.contrast)
         debug["illumination"] = estimate_illumination(to_gray(page_bgr))
         return out, debug
+
+    if p.profile == "natural":
+        out = enhance_natural(page_bgr, params if not proxy else p, f, use_ai, debug)
+        return apply_brightness_contrast(out, p.brightness, p.contrast), debug
 
     sigma = p.unsharp_sigma * f
     if p.profile == "color":

@@ -172,11 +172,18 @@ class TelemetryPanel(QScrollArea):
         self.geo.set("lines", f"{page.lines_found} found · {page.overrides.get('lines', 'fade')}"
                               f" · stroke {page.overrides.get('stroke', 0) / 10:+.1f}px")
         ai = page.ai_info or {}
+        extra = []
+        if page.blur_sigma is not None:
+            extra.append(f"blur σ {page.blur_sigma:.2f}px" + (" → RL deconvolved" if page.blur_sigma >= 0.6 else ""))
+        sr = page.sr_info or {}
+        if sr.get("frames"):
+            extra.append(f"multi-frame SR from {sr['frames']} frames")
         if ai.get("ai") == "ink-net":
-            self.geo.set("ai", f"InkSR {ai.get('ai_scale', 1)}x on {ai['ai_res'][0]}×{ai['ai_res'][1]} px in "
-                               f"{ai['ai_ms']:.0f} ms · strength {page.overrides.get('ai', 100)} %")
+            self.geo.set("ai", f"InkNet on {ai['ai_res'][0]}×{ai['ai_res'][1]} px in {ai['ai_ms']:.0f} ms "
+                               f"· strength {page.overrides.get('ai', 100)} %"
+                               + ("\n" + " · ".join(extra) if extra else ""))
         else:
-            self.geo.set("ai", str(ai.get("ai", "off")))
+            self.geo.set("ai", str(ai.get("ai", "off")) + ("\n" + " · ".join(extra) if extra else ""))
         if page.warp_info.get("aspect"):
             snap = page.warp_info.get("snapped")
             self.geo.set("aspect", f"{page.warp_info['aspect']:.3f} via {page.warp_info.get('aspect_method')}"

@@ -36,7 +36,12 @@ Prefer the **folder version** (`SchoolScanner_portable_win64.zip`). Antivirus he
    - **Off (keep whole picture)** does no cropping: the whole picture is enhanced and straightened to the text lines.
 2. Hold the page under the webcam. The top banner coaches the student until it turns green and says **Ready to scan!** The green page outline appears only when the detector is confident; turn it off with **Show page outline**.
 3. Press **Space**, or turn on **Auto-capture**, which fires once the checks have been green for 0.6 s. The app captures a burst of 15–20 frames and builds one clean master image from them. Auto-capture won't fire again until the page is changed or moved, so the same page is never captured twice.
-4. Review the page. Drag the divider to compare before and after, pick a preset, or fine-tune:
+4. Review the page. The default style is **Natural Color**, which keeps every colour as photographed (paper tint, blue or red ink, highlighter, grid, margin):
+   - The writing is deblurred: the app measures the blur on each page and reverses it with Richardson–Lucy deconvolution, then the AI model gives it a gentle polish.
+   - Shadows are evened out in the paper's own colour, not bleached to white.
+   - For camera scans, **multi-frame super-resolution** projects every aligned burst frame straight onto the double-resolution page. The tiny hand movements between frames add real detail that a single photo doesn't have.
+
+   Drag the divider to compare before and after, pick another style, or fine-tune:
    - **AI sharpen (deblur + thinner strokes)** runs a small neural network, trained for this app, that removes webcam blur and makes handwriting slightly thinner and crisper. It's fully offline, with no API or internet. 100 is the default; 0 turns it off.
    - **Stroke weight** makes handwriting thinner or bolder. The default (−1.0 px) separates letters that blur has run together; faint pencil hairlines are never thinned away.
    - After the AI, an **ink-darkening** step brings faint ink (blue ballpoint, pencil) to a solid dark tone without making letters fatter.
@@ -80,7 +85,13 @@ camera ─► condition checker (640 px, ~7 ms) ─► HUD coach / auto-capture
 | Auto-optimizer | `core/auto_optimizer.py` | Measures colour saturation after white balance, ink density and median ink reflectance, illumination non-uniformity, noise σ, stroke width, and ruled/grid lines (`scipy.ndimage.label`). Chooses a profile and then scores 6–9 parameter sets on a 640 px proxy: separation between ink and paper, minus penalties for dirty paper and lost strokes. |
 | PDF | `core/pdf_exporter.py` | `img2pdf` A4 pages oriented automatically. B&W pages are stored as 1-bit PNG (lossless and tiny), grey and colour pages as JPEG q82. Falls back to Pillow if `img2pdf` fails. |
 
-Presets: **Auto-Optimal**, **Magic Color**, **Pencil & Math Safe**, **Crisp B&W**, **Original (Cropped Only)**.
+Presets: **Natural Color** (default, keeps all colours), **Auto-Optimal**, **Magic Color**, **Pencil & Math Safe**, **Crisp B&W**, **Original (Cropped Only)**.
+
+**Measured quality.** On a ground-truth test (a rendered page filmed by a simulated shaky, blurry webcam burst), compared with v1.3:
+- **Natural Color** brings the handwriting +3.2 dB closer to the true page on blurry captures.
+- **Deblurring** of a page blurred with σ = 2 px recovers +2.8 dB.
+- **Multi-frame super-resolution** gives about 20 % more edge detail than camera-resolution fusion.
+- **Colour:** paper hue is kept within 1°, and blue ink and highlighter keep their colour.
 
 ## Build from source
 

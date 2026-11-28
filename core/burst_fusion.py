@@ -30,6 +30,9 @@ class FusionResult:
     master: np.ndarray
     reference: np.ndarray
     stats: dict = field(default_factory=dict)
+    # (frame, 3x3 homography frame -> master) for every successfully aligned frame, reference
+    # first; used for multi-frame super-resolution straight onto the rectified page
+    aligned: list = field(default_factory=list)
 
 
 def score_frames(frames: list[np.ndarray], scale: float = 0.5):
@@ -125,6 +128,7 @@ def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float
     edge_px = grad > 40
     edge_avg = []
     methods, fused = [], 1
+    aligned = [(ref, np.eye(3))]
     for i in kept[1:]:
         use_ecc = (time.perf_counter() - t0) < time_budget_s
         Hs, method = _align(ref_g, kp_r, des_r, small_gray(frames[i]), orb, use_ecc)
@@ -132,6 +136,7 @@ def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float
         if Hs is None:
             continue
         H = Si @ Hs @ S
+        aligned.append((frames[i], H))
         warped = cv2.warpPerspective(frames[i], H, (Ww, Hh), flags=cv2.INTER_LINEAR,
                                      borderMode=cv2.BORDER_CONSTANT, borderValue=0)
         valid = cv2.warpPerspective(ones, H, (Ww, Hh), flags=cv2.INTER_NEAREST, borderValue=0)
@@ -171,4 +176,4 @@ def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float
         "resolution": [int(Ww), int(Hh)],
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }
-    return FusionResult(master=master, reference=ref.copy(), stats=stats)
+    return FusionResult(master=master, reference=ref.copy(), stats=stats, aligned=aligned)

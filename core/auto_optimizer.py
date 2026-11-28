@@ -25,6 +25,7 @@ except Exception:                      # pragma: no cover - graceful degradation
     _ndi = None
 
 PROFILE_LABELS = {
+    "natural": "Natural Color (keeps all colours)",
     "auto": "Auto-Optimal",
     "color": "Magic Color",
     "pencil": "Pencil & Math Safe",
@@ -209,6 +210,12 @@ def optimize(page_bgr: np.ndarray, force_profile: str | None = None) -> Decision
         return Decision("original", EnhanceParams(profile="original"), {}, "cropped only (manual choice)",
                         [], auto=False, elapsed_ms=0.0)
     metrics, aux = analyze_content(page_bgr)
+    if force_profile == "natural":
+        params = EnhanceParams(profile="natural", illum_strength=1.0)
+        return Decision("natural", params, metrics,
+                        "keeps every colour (paper, ink, highlighter, grid); measured-blur deconvolution "
+                        "+ AI letter enhancement on lightness only", [], auto=False,
+                        elapsed_ms=(time.perf_counter() - t0) * 1000.0)
     if force_profile in ("color", "pencil", "bw"):
         profile, reason, auto = force_profile, f"{PROFILE_LABELS[force_profile]} (manual choice, auto-tuned)", False
     else:

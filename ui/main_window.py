@@ -518,7 +518,7 @@ class MainWindow(QMainWindow):
         if p is None:
             return
         self.preview.set_images(p.before_image(), p.final_image())
-        self.preview.set_decision(p.decision, p.profile)
+        self.preview.set_decision(p.decision, p.profile, getattr(p, "blur_sigma", None))
         self.preview.set_busy(p.ui_rendering)
 
     def _kick_render(self, page):
@@ -600,6 +600,9 @@ class MainWindow(QMainWindow):
         if not self.editing:
             self.pages.append(p)
             self.toast.show_message(f"Page {len(self.pages)} added — ready for the next page.", ms=2200)
+        # The super-resolved page is cached; drop the raw burst frames (~40 MB per page).
+        # A later re-crop of this page falls back to the fused master image.
+        p.burst = None
         self._refresh_thumbs()
         self._back_to_camera()
 

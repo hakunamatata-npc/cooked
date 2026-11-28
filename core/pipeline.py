@@ -14,12 +14,13 @@ import numpy as np
 from .auto_optimizer import DEFAULT_OVERRIDES, Decision, apply_overrides, optimize
 from .burst_fusion import fuse_burst
 from .document_detector import (find_document_quad, full_image_quad, order_corners, resize_full_frame,
-                                warp_document)
+                                warp_document, warp_multiframe)
 from .hand_mask import detect_fingers, remove_fingers
 from .imgutils import resize_long, rotate90, to_gray
 from .photometric_engine import enhance
 
 CROP_MODES = ("auto", "manual", "off")
+DEFAULT_PROFILE = "natural"    # keeps every colour; other styles are one click away
 AUTO_CONFIDENT = 0.25          # detector score above which Auto crops without asking
 _ids = itertools.count(1)
 
@@ -42,7 +43,7 @@ class ScanPage:
         self.origin = origin
         self.name = name
         self.rotation = 0
-        self.profile = "auto"
+        self.profile = DEFAULT_PROFILE
         self.overrides = dict(DEFAULT_OVERRIDES)
         # render products (unrotated)
         self.warped: np.ndarray | None = None      # geometry only ("before")
@@ -55,6 +56,9 @@ class ScanPage:
         self.decision: Decision | None = None
         self.lines_found = 0
         self.ai_info: dict = {}
+        self.blur_sigma: float | None = None
+        self.sr_info: dict = {}
+        self.burst: list | None = None             # (frame, homography-to-master) for multi-frame SR
         self.timings: dict = {}
         self._warp_key = None
         self._clean_key = None
@@ -109,6 +113,11 @@ def estimate_skew_deg(gray: np.ndarray, max_deg: float = 6.0) -> float:
 
 
 def _geometry(page: ScanPage):
+    if page.burst and page.crop_mode != "off" and len(page.burst) >= 2:
+        img, info = warp_multiframe(page.burst, page.quad, page.source.shape)
+        page.sr_info = {"frames": info.get("sr_frames"), "mean_weight": info.get("sr_mean_weight")}
+        return img, info
+    page.sr_info = {}
     if page.crop_mode == "off":
         img, info = resize_full_frame(page.source)
         ang = estimate_skew_deg(to_gray(img))
@@ -160,6 +169,7 @@ def render(page: ScanPage) -> ScanPage:
     page.result, page.decision, page.illumination = out, dec, dbg.get("illumination")
     page.lines_found = int(dbg.get("lines", 0))
     page.ai_info = dbg.get("ai", {"ai": "off"})
+    page.blur_sigma = dbg.get("blur_sigma")
     page.timings.update({k: round(v, 1) for k, v in t.items()})
     return page
 
@@ -182,6 +192,7 @@ def process_burst(frames: list[np.ndarray], keep: int = 7, hint_quad: np.ndarray
     quad, info, detect_ms = _detect(fusion.master, crop_mode, hint_quad)
     page = ScanPage(fusion.master, quad, fusion.reference, fusion.stats, origin="camera",
                     crop_mode=crop_mode, detect_info=info)
+    page.burst = fusion.aligned if crop_mode != "off" else None   # multi-frame SR source
     page.timings["fusion_ms"] = fusion.stats["elapsed_ms"]
     page.timings["detect_ms"] = round(detect_ms, 1)
     page.warp_info["detect"] = info

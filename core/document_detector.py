@@ -568,6 +568,44 @@ def warp_document(img: np.ndarray, quad: np.ndarray, max_long: int = 2400, trim:
     return page, info
 
 
+def warp_multiframe(aligned: list, quad: np.ndarray, img_shape, max_long: int = 2400, trim: float = 0.012,
+                    ghost_threshold: float = 40.0):
+    """Multi-frame super-resolution onto the rectified page.
+
+    Instead of averaging the burst at camera resolution and then enlarging, every aligned
+    frame is projected *directly* onto the final (~2x) page grid with its own composed
+    homography (page warp o frame alignment) and the projections are averaged. Hand
+    tremor shifts the frames by fractions of a pixel, so each one samples the strokes at a
+    different phase; averaging them on the finer grid recovers detail a single frame
+    cannot hold (classic interpolate-and-average super-resolution) and also cancels
+    noise. Pixels that disagree with the reference projection beyond an edge-aware
+    tolerance (moving hand, misalignment) are excluded. Returns (page, info).
+    """
+    quad = order_corners(quad)
+    (out_w, out_h), info = compute_output_size(quad, img_shape, max_long=max_long)
+    dst = np.float32([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]])
+    Hp = cv2.getPerspectiveTransform(quad, dst).astype(np.float64)
+    ref_frame, ref_H = aligned[0]
+    ref = cv2.warpPerspective(ref_frame, Hp @ ref_H, (out_w, out_h), flags=cv2.INTER_CUBIC,
+                              borderMode=cv2.BORDER_REPLICATE)
+    grad = cv2.morphologyEx(cv2.cvtColor(ref, cv2.COLOR_BGR2GRAY), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    thr = cv2.add(cv2.convertScaleAbs(grad, alpha=0.9), np.full(grad.shape, int(ghost_threshold), np.uint8))
+    acc = ref.astype(np.float32)
+    wsum = np.ones((out_h, out_w), np.float32)
+    for frame, H in aligned[1:]:
+        w = cv2.warpPerspective(frame, Hp @ H, (out_w, out_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        b, g, r = cv2.split(cv2.absdiff(w, ref))
+        mask = cv2.compare(cv2.max(cv2.max(b, g), r), thr, cv2.CMP_LT)
+        w = cv2.bitwise_and(w, w, mask=mask)
+        cv2.add(acc, w.astype(np.float32), dst=acc)
+        cv2.scaleAdd(mask.astype(np.float32), 1.0 / 255.0, wsum, dst=wsum)
+    page = np.clip(acc / wsum[:, :, None] + 0.5, 0, 255).astype(np.uint8)
+    page = trim_border(page, trim)
+    info.update({"size": [int(page.shape[1]), int(page.shape[0])], "homography": np.round(Hp, 5).tolist(),
+                 "sr_frames": len(aligned), "sr_mean_weight": round(float(wsum.mean()), 2)})
+    return page, info
+
+
 def resize_full_frame(img: np.ndarray, max_long: int = 2400):
     """'Crop off': keep the whole frame, only bring it to working resolution."""
     h, w = img.shape[:2]

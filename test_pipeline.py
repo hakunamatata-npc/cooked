@@ -248,15 +248,17 @@ def test_fingers_and_detection(save_dir):
     fm = cv2.resize(fm.astype(np.uint8), (p.result.shape[1], p.result.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
     res = p.result if p.result.ndim == 2 else cv2.cvtColor(p.result, cv2.COLOR_BGR2GRAY)
     det = p.hand_mask is not None and p.hand_mask.any()
-    white = float((res[fm] > 200).mean()) if fm.any() else 0.0
+    # "blank paper" = the page's own paper tone (Natural Color keeps the paper colour)
+    paper_tone = float(np.percentile(res, 75))
+    white = float((np.abs(res[fm].astype(np.float32) - paper_tone) < 25).mean()) if fm.any() else 0.0
     check("fingers detected in the rectified page", det, f"{p.hand_info}")
-    check("fingers replaced by blank paper", white > 0.9, f"{white:.0%} of finger pixels now paper-white")
+    check("fingers replaced by blank paper", white > 0.9, f"{white:.0%} of finger pixels now paper (tone {paper_tone:.0f})")
     p.overrides["fingers"] = False
     from core.pipeline import render
     render(p)
     res2 = p.result if p.result.ndim == 2 else cv2.cvtColor(p.result, cv2.COLOR_BGR2GRAY)
-    check("toggle off keeps the fingers (user choice)", float((res2[fm] > 200).mean()) < white,
-          f"{(res2[fm] > 200).mean():.0%} white with removal off")
+    white2 = float((np.abs(res2[fm].astype(np.float32) - paper_tone) < 25).mean())
+    check("toggle off keeps the fingers (user choice)", white2 < white, f"{white2:.0%} paper-toned with removal off")
     if save_dir:
         cv2.imwrite(os.path.join(save_dir, "fingers_input.jpg"), img)
         cv2.imwrite(os.path.join(save_dir, "fingers_result.png"), res)
@@ -417,6 +419,88 @@ def test_ai_enhancer(save_dir):
                     (np.clip(np.vstack(rows), 0, 1) * 255).astype(np.uint8))
 
 
+def test_natural_color_and_sr(save_dir):
+    print("\n[10] Natural Color (keeps colours), measured deblurring, multi-frame super-resolution")
+    from core.auto_optimizer import apply_overrides
+    from core.burst_fusion import fuse_burst
+    from core.document_detector import warp_document, warp_multiframe
+    from core.photometric_engine import estimate_blur_sigma
+
+    # colour fidelity on a cream page with blue ink + yellow highlighter
+    page, m = synthetic.render_page(seed=61, highlighter=True, ink_bgr=(150, 62, 30))
+    page = np.clip(page.astype(np.float32) * np.float32([0.86, 0.95, 1.0]), 0, 255).astype(np.uint8)   # cream paper
+    lit = synthetic.apply_lighting(page, seed=61, noise=2.0)
+    dec = optimize(lit, "natural")
+    out, dbg = enhance(lit, apply_overrides(dec.params, None))
+    # reference: the page as it would look evenly lit at the photo's own paper brightness
+    lab_in = cv2.cvtColor(page, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_out = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32)
+    paper = ~cv2.dilate((m["ink"] | m["pencil"] | m["highlight"]).astype(np.uint8), np.ones((9, 9), np.uint8)).astype(bool)
+    hue = lambda lab: np.degrees(np.arctan2(lab[:, 2] - 128, lab[:, 1] - 128)).mean()  # noqa: E731
+    d_hue = abs(hue(lab_out[paper]) - hue(lab_in[paper]))
+    check("paper keeps its own colour (not whitened)", d_hue < 8 and lab_out[paper][:, 0].mean() < 248
+          and np.hypot(*(lab_out[paper][:, 1:].mean(0) - 128)) > 0.5 * np.hypot(*(lab_in[paper][:, 1:].mean(0) - 128)),
+          f"paper hue shift {d_hue:.1f} deg, L {lab_out[paper][:, 0].mean():.0f}, chroma "
+          f"{np.hypot(*(lab_in[paper][:, 1:].mean(0) - 128)):.1f} -> {np.hypot(*(lab_out[paper][:, 1:].mean(0) - 128)):.1f}")
+    ink = cv2.erode(m["ink"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    b_in, b_out = lab_in[ink][:, 2].mean(), lab_out[ink][:, 2].mean()
+    check("blue ink stays blue", b_out < 128 - 15 and abs(b_out - b_in) < 15, f"ink b* {b_in - 128:.0f} -> {b_out - 128:.0f}")
+    hl = cv2.erode(m["highlight"].astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    hl &= ~cv2.dilate(m["ink"].astype(np.uint8), np.ones((7, 7), np.uint8)).astype(bool)
+    hb_in, hb_out = lab_in[hl][:, 2].mean(), lab_out[hl][:, 2].mean()
+    check("highlighter stays yellow", abs(hb_out - hb_in) < 12 and hb_out > 128 + 45,
+          f"highlighter b* {hb_in - 128:.0f} -> {hb_out - 128:.0f}")
+    pen = synthetic.apply_lighting(page, seed=62, noise=2.0)
+    grid_in = grid_delta(cv2.cvtColor(pen, cv2.COLOR_BGR2GRAY), paper)
+    grid_out = grid_delta(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY), paper)
+    check("shadows evened out (in the paper's own colour)", grid_out < 0.25 * grid_in,
+          f"3x3 paper delta {grid_in:.0f} -> {grid_out:.0f} levels")
+
+    # measured deblurring
+    sharp, mk = synthetic.render_page(seed=63, width=1700)
+    g = cv2.cvtColor(sharp, cv2.COLOR_BGR2GRAY)
+    ink2 = cv2.dilate((mk["ink"] | mk["pencil"]).astype(np.uint8), np.ones((5, 5), np.uint8)) > 0
+    for true_s in (0.0, 2.0):
+        blurred = cv2.GaussianBlur(sharp, (0, 0), true_s) if true_s else sharp.copy()
+        est = estimate_blur_sigma(cv2.cvtColor(blurred, cv2.COLOR_BGR2GRAY))
+        ok = est < 0.6 if true_s == 0 else 1.0 < est < 3.0
+        check(f"blur measured correctly (true sigma {true_s})", ok, f"estimated {est:.2f}")
+    blurred = cv2.GaussianBlur(sharp, (0, 0), 2.0)
+    dn = optimize(blurred, "natural")
+    off, _ = enhance(blurred, apply_overrides(dn.params, None).copy(deblur=False, ai_strength=0.0))
+    on, dbg2 = enhance(blurred, apply_overrides(dn.params, None))
+
+    def ink_psnr(im):
+        x = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        k, c = np.polyfit(x[::5, ::5].ravel(), g[::5, ::5].astype(np.float32).ravel(), 1)
+        x = np.clip(x * k + c, 0, 255)
+        return 10 * np.log10(255.0 ** 2 / max(float(((x - g) ** 2)[ink2].mean()), 1e-6))
+
+    p_off, p_on = ink_psnr(off), ink_psnr(on)
+    check("deblur + AI recover blurred writing", p_on > p_off + 1.5,
+          f"ink PSNR vs sharp original {p_off:.1f} -> {p_on:.1f} dB (blur sigma measured {dbg2.get('blur_sigma')})")
+
+    # multi-frame SR on the page grid vs camera-resolution fusion
+    gt_page, _ = synthetic.render_page(seed=64, width=1314)
+    scene, quad = synthetic.make_scene(gt_page, seed=64, shadow=False, gradient=0.15)
+    frames, Ms = synthetic.make_burst(cv2.GaussianBlur(scene, (0, 0), 1.0), n=18, seed=64, noise=6.0)
+    fusion = fuse_burst(frames, keep=7)
+    q = synthetic.transform_quad(quad, Ms[fusion.stats["reference_index"]])
+    A, _ = warp_document(fusion.master, q)
+    B, info = warp_multiframe(fusion.aligned, q, fusion.master.shape)
+
+    def edge_energy(im):
+        x = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        return float(cv2.magnitude(cv2.Sobel(x, cv2.CV_32F, 1, 0), cv2.Sobel(x, cv2.CV_32F, 0, 1)).mean())
+
+    e_a, e_b = edge_energy(A), edge_energy(B)
+    check("multi-frame SR adds detail over camera-res fusion", e_b > 1.08 * e_a and info["sr_frames"] >= 5,
+          f"edge energy {e_a:.2f} -> {e_b:.2f} from {info['sr_frames']} frames")
+    if save_dir:
+        cv2.imwrite(os.path.join(save_dir, "natural_color.jpg"), out)
+        cv2.imwrite(os.path.join(save_dir, "deblur_off_on.jpg"), np.hstack([off, on]))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", help="folder for intermediate images and the PDF")
@@ -433,6 +517,7 @@ def main():
     test_copybook_and_strokes(args.save)
     test_modes_and_io()
     test_ai_enhancer(args.save)
+    test_natural_color_and_sr(args.save)
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
     return 1 if failed else 0

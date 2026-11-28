@@ -125,7 +125,7 @@ class PreviewPanel(QWidget):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.profile_buttons = {}
-        for key in ("auto", "color", "pencil", "bw", "original"):
+        for key in ("natural", "auto", "color", "pencil", "bw", "original"):
             b = QPushButton(PROFILE_LABELS[key].replace("&", "&&"))   # '&' is a Qt mnemonic marker
             b.setCheckable(True)
             b.setObjectName("preset")
@@ -250,14 +250,18 @@ class PreviewPanel(QWidget):
     def _stroke_label(self, v: int):
         self.stroke_val.setText(f"{v / 10:+.1f} px" if v else "original")
 
-    def set_decision(self, decision, profile: str):
+    def set_decision(self, decision, profile: str, blur_sigma: float | None = None):
         if decision is None:
             self.decision.setText("")
             return
         prefix = f"Auto chose <b>{PROFILE_LABELS[decision.profile]}</b>: " if profile == "auto" else ""
         p = decision.params
         detail = ""
-        if decision.profile != "original":
+        if decision.profile == "natural":
+            blur = ("no blur detected" if not blur_sigma or blur_sigma < 0.6
+                    else f"blur measured σ={blur_sigma:.1f}px → deconvolved")
+            detail = f"<br><span style='color:#94a3b8'>{blur} · AI letters · colours untouched</span>"
+        elif decision.profile != "original":
             detail = (f"<br><span style='color:#94a3b8'>γ={p.gamma:.2f} · CLAHE {p.clahe_clip:.1f} · "
                       f"unsharp α={p.unsharp_amount:.2f}"
                       + (f" · Sauvola k={p.sauvola_k:.2f}" if decision.profile == "bw" else "") + "</span>")
