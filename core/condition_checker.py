@@ -95,11 +95,17 @@ class ConditionChecker:
         else:
             inner = cv2.resize(gray, (320, max(1, round(320 * gray.shape[0] / gray.shape[1]))),
                                interpolation=cv2.INTER_AREA)
-        luma = float(inner.mean())
         glare = float((inner >= self.t.glare_level).mean() * 100.0)
-        grid = cv2.resize(inner, (3, 3), interpolation=cv2.INTER_AREA).astype(np.float32)
-        shadow_delta = float(grid.max() - grid.min())
-        shadow_rel = shadow_delta / max(float(grid.max()), 1.0)
+        if quad is not None:
+            luma = float(inner.mean())
+            grid = cv2.resize(inner, (3, 3), interpolation=cv2.INTER_AREA).astype(np.float32)
+            shadow_delta = float(grid.max() - grid.min())
+            shadow_rel = shadow_delta / max(float(grid.max()), 1.0)
+        else:
+            # Whole frame (crop "off" / no page): the desk around the paper is not a shadow,
+            # and a dark desk must not make a well-lit page look "too dark".
+            luma = float(np.percentile(inner, 75))
+            shadow_delta, shadow_rel = 0.0, 0.0
         sharp = float(cv2.Laplacian(inner, cv2.CV_64F).var())
         return luma, glare, shadow_delta, shadow_rel, sharp
 

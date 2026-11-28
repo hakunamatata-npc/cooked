@@ -104,6 +104,7 @@ class PreviewPanel(QWidget):
     profile_changed = Signal(str)
     overrides_changed = Signal(dict)
     rotate_requested = Signal()
+    rotate_by = Signal(int)          # degrees clockwise: 90, -90, 180
     recrop_requested = Signal()
     retake_requested = Signal()
     accept_requested = Signal()
@@ -199,14 +200,22 @@ class PreviewPanel(QWidget):
         sl.addStretch(1)
 
         self.btn_crop = QPushButton("⌖  Adjust corners")
-        self.btn_rotate = QPushButton("↻  Rotate 90°  (R)")
+        self.btn_rotate_left = QPushButton("↺  Left  (Shift+R)")
+        self.btn_rotate = QPushButton("↻  Right  (R)")
+        self.btn_rotate_180 = QPushButton("180°")
         self.btn_retake = QPushButton("Retake")
         self.btn_delete = QPushButton("Delete page")
         self.btn_delete.setObjectName("danger")
         self.btn_accept = QPushButton("✓  Accept page  (Enter)")
         self.btn_accept.setObjectName("primary")
-        for b in (self.btn_crop, self.btn_rotate):
-            sl.addWidget(b)
+        sl.addWidget(self.btn_crop)
+        rot = QHBoxLayout()
+        rot.addWidget(QLabel("Rotate page"))
+        for b in (self.btn_rotate_left, self.btn_rotate, self.btn_rotate_180):
+            rot.addWidget(b)
+        sl.addLayout(rot)
+        self.btn_rotate_left.clicked.connect(lambda: self.rotate_by.emit(-90))
+        self.btn_rotate_180.clicked.connect(lambda: self.rotate_by.emit(180))
         row = QHBoxLayout()
         row.addWidget(self.btn_retake)
         row.addWidget(self.btn_delete)

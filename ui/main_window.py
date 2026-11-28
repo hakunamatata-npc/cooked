@@ -156,6 +156,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self.camera_view.show_outline = self.chk_outline.isChecked()
+        self.camera_view.crop_mode = self.crop_mode()
         self._build_shortcuts()
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
@@ -248,6 +249,7 @@ class MainWindow(QMainWindow):
         self.preview.profile_changed.connect(self._on_profile)
         self.preview.overrides_changed.connect(self._on_overrides)
         self.preview.rotate_requested.connect(self._rotate)
+        self.preview.rotate_by.connect(self._rotate_current_by)
         self.preview.recrop_requested.connect(self._open_crop)
         self.preview.retake_requested.connect(self._retake)
         self.preview.accept_requested.connect(self._accept)
@@ -269,6 +271,16 @@ class MainWindow(QMainWindow):
         self.btn_add = QPushButton("+  Add page")
         self.btn_add.clicked.connect(self._back_to_camera)
         left.addWidget(self.btn_add)
+        rot_all = QHBoxLayout()
+        b_l = QPushButton("↺ All")
+        b_l.setToolTip("Rotate every page left (for the PDF)")
+        b_l.clicked.connect(lambda: self._rotate_all(-90))
+        b_r = QPushButton("↻ All")
+        b_r.setToolTip("Rotate every page right (for the PDF)")
+        b_r.clicked.connect(lambda: self._rotate_all(90))
+        rot_all.addWidget(b_l)
+        rot_all.addWidget(b_r)
+        left.addLayout(rot_all)
         hint = QLabel("drag to reorder\nright-click for more")
         hint.setObjectName("dim")
         left.addWidget(hint)
@@ -335,6 +347,7 @@ class MainWindow(QMainWindow):
         sc([Qt.Key.Key_Space], self._shortcut_capture)
         sc([Qt.Key.Key_Return, Qt.Key.Key_Enter], self._shortcut_accept)
         sc([Qt.Key.Key_R], self._shortcut_rotate)
+        sc(["Shift+R"], self._shortcut_rotate_left)
         sc(["Ctrl+S"], self._export_pdf)
         sc([Qt.Key.Key_T], self._shortcut_telemetry)
         sc([Qt.Key.Key_Escape], self._shortcut_escape)
@@ -496,12 +509,14 @@ class MainWindow(QMainWindow):
         self.settings.setValue("crop_mode", mode)
         if self.worker is not None:
             self.worker.set_page_checks(mode != "off")
-        self.camera_view.show_outline = self.chk_outline.isChecked() and mode != "off"
+        self.camera_view.crop_mode = mode                   # "off": whole picture is the scan area
+        self.camera_view.show_outline = self.chk_outline.isChecked()
         self.chk_outline.setEnabled(mode != "off")
+        self.camera_view.update()
 
     def _on_outline(self, on: bool):
         self.settings.setValue("show_outline", "true" if on else "false")
-        self.camera_view.show_outline = on and self.crop_mode() != "off"
+        self.camera_view.show_outline = on
         self.camera_view.update()
 
     # ------------------------------------------------------------------ review
@@ -559,11 +574,24 @@ class MainWindow(QMainWindow):
             self._render_timer.start(150)
 
     def _rotate(self):
+        self._rotate_current_by(90)
+
+    def _rotate_current_by(self, degrees: int):
         if self.current is not None:
-            self.current.rotation = (self.current.rotation + 90) % 360
+            self._rotate_page(self.current, degrees)
+
+    def _rotate_all(self, degrees: int):
+        """Rotate every page in the strip (e.g. a whole notebook photographed sideways)."""
+        if not self.pages:
+            self.toast.show_message("No pages yet.", kind="error", ms=1800)
+            return
+        for pg in self.pages:
+            pg.rotation = (pg.rotation + degrees) % 360
+        self._refresh_thumbs()
+        if self.current is not None:
             self._refresh_preview()
-            if self.current in self.pages:
-                self._refresh_thumbs()
+        self.toast.show_message(f"Rotated all {len(self.pages)} page(s) "
+                                f"{'right' if degrees == 90 else 'left' if degrees == -90 else '180°'}.", ms=1800)
 
     def _open_crop(self):
         if self.current is not None:
@@ -667,7 +695,9 @@ class MainWindow(QMainWindow):
         m = QMenu(self)
         m.addAction("Edit / change filter", lambda: self._edit_page(page))
         m.addAction("Re-crop corners", lambda: (self._edit_page(page), self._open_crop()))
-        m.addAction("Rotate 90°", lambda: self._rotate_page(page))
+        m.addAction("↻  Rotate right", lambda: self._rotate_page(page, 90))
+        m.addAction("↺  Rotate left", lambda: self._rotate_page(page, -90))
+        m.addAction("Rotate 180°", lambda: self._rotate_page(page, 180))
         m.addSeparator()
         m.addAction("Delete", lambda: self._delete_page(page))
         m.exec(self.strip.mapToGlobal(pos))
@@ -676,9 +706,10 @@ class MainWindow(QMainWindow):
         if page is not None:
             self._open_review(page, editing=True)
 
-    def _rotate_page(self, page):
-        page.rotation = (page.rotation + 90) % 360
-        self._refresh_thumbs()
+    def _rotate_page(self, page, degrees: int = 90):
+        page.rotation = (page.rotation + degrees) % 360
+        if page in self.pages:
+            self._refresh_thumbs()
         if page is self.current:
             self._refresh_preview()
 
@@ -827,6 +858,10 @@ class MainWindow(QMainWindow):
     def _shortcut_rotate(self):
         if not self._typing() and self.mode == "review":
             self._rotate()
+
+    def _shortcut_rotate_left(self):
+        if not self._typing() and self.mode == "review":
+            self._rotate_current_by(-90)
 
     def _shortcut_telemetry(self):
         if not self._typing():

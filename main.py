@@ -18,7 +18,7 @@ import traceback
 from core.resources import error_log_path, resource_path  # noqa: F401  (resource_path re-exported)
 
 APP_NAME = "SchoolScanner"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 
 def _fix_std_streams():
