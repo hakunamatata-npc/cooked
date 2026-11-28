@@ -1,0 +1,55 @@
+# Builds the Windows executables with build_exe.bat on a real Windows machine:
+# pinned deps -> icon -> pipeline + UI tests -> PyInstaller (onedir + onefile)
+# -> --selftest inside both .exe files -> --smoke-gui. Download them from the run's artifacts.
+name: Windows build
+
+on:
+  push:
+    branches: ["main", "claude/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Build, test and verify (build_exe.bat)
+        shell: cmd
+        run: build_exe.bat
+
+      - name: Upload standalone .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchoolScanner_Standalone
+          path: dist/SchoolScanner_Standalone.exe
+          retention-days: 30
+
+      - name: Upload portable folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: SchoolScanner_portable
+          path: dist/SchoolScanner/
+          retention-days: 30
+
+      - name: Upload self-test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-results
+          path: ${{ runner.temp }}\ssverify\**\*.json
+          if-no-files-found: ignore
+          retention-days: 7
