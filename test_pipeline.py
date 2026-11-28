@@ -192,7 +192,7 @@ def test_optimizer():
         d = optimize(lit)
         check(f"{kw} -> {expected}", d.profile == expected,
               f"got {d.profile} ({d.reason}); gamma={d.params.gamma:.2f} clahe={d.params.clahe_clip:.2f} "
-              f"k={d.params.sauvola_k:.2f} in {d.elapsed_ms:.0f} ms")
+              f"thr={d.params.ink_threshold:.2f} in {d.elapsed_ms:.0f} ms")
     page, _ = synthetic.render_page(seed=5, ink=True, pencil=False, ruled=True)
     d = optimize(synthetic.apply_lighting(page, seed=5))
     check("ruled paper -> pencil-safe", d.profile == "pencil", f"got {d.profile}: {d.reason}")
@@ -225,7 +225,7 @@ def _noisy(scene, seed=0, sigma=4.0):
 
 
 def test_fingers_and_detection(save_dir):
-    print("\n[6] Fingers on the page edge, distractor sheet, finger removal")
+    print("\n[6] Fingers on the page edge, distractor sheet, fingers kept")
     from core.document_detector import find_document_quad, warp_document
     page, _ = synthetic.render_page(seed=21)
     scene, quad = synthetic.make_scene(page, seed=21, shadow=False, gradient=0.2)
@@ -242,21 +242,17 @@ def test_fingers_and_detection(save_dir):
     check("picks the page, not a second sheet next to it", q2 is not None and err2 < 0.012 * diag,
           f"corner error {err2:.1f}px via {info2.get('method')}")
     p = process_image(img, "held")
+    p.profile = "pencil"
+    from core.pipeline import render
+    render(p)
     # map the ground-truth finger mask into the rectified page
     fm, _ = warp_document(np.dstack([fmask.astype(np.uint8) * 255] * 3), p.quad)
     fm = cv2.erode((fm[:, :, 0] > 127).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
     fm = cv2.resize(fm.astype(np.uint8), (p.result.shape[1], p.result.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
     res = p.result if p.result.ndim == 2 else cv2.cvtColor(p.result, cv2.COLOR_BGR2GRAY)
-    det = p.hand_mask is not None and p.hand_mask.any()
-    white = float((res[fm] > 200).mean()) if fm.any() else 0.0
-    check("fingers detected in the rectified page", det, f"{p.hand_info}")
-    check("fingers replaced by blank paper", white > 0.9, f"{white:.0%} of finger pixels now paper-white")
-    p.overrides["fingers"] = False
-    from core.pipeline import render
-    render(p)
-    res2 = p.result if p.result.ndim == 2 else cv2.cvtColor(p.result, cv2.COLOR_BGR2GRAY)
-    check("toggle off keeps the fingers (user choice)", float((res2[fm] > 200).mean()) < white,
-          f"{(res2[fm] > 200).mean():.0%} white with removal off")
+    white = float((res[fm] > 200).mean()) if fm.any() else 1.0
+    check("fingers holding the page are left in the scan", fm.any() and white < 0.5,
+          f"only {white:.0%} of finger pixels paper-white")
     if save_dir:
         cv2.imwrite(os.path.join(save_dir, "fingers_input.jpg"), img)
         cv2.imwrite(os.path.join(save_dir, "fingers_result.png"), res)
@@ -290,6 +286,110 @@ def test_copybook_and_strokes(save_dir):
         cv2.imwrite(os.path.join(save_dir, "copybook_input.jpg"), lit)
         cv2.imwrite(os.path.join(save_dir, "copybook_keep.png"), keep)
         cv2.imwrite(os.path.join(save_dir, "copybook_remove_thin.png"), thin)
+
+
+def _line_stats(out, positions, ok, horizontal=True):
+    """Per printed line: width (px darker than paper-25 across it) and share of its length visible."""
+    g = out if out.ndim == 2 else cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+    paper = float(np.median(g))
+    widths, seen = [], []
+    for c in positions:
+        idx = [u for u in range(30, (g.shape[1] if horizontal else g.shape[0]) - 30, 7)
+               if (ok[c, u] if horizontal else ok[u, c])]
+        win = (g[c - 6:c + 7, idx] if horizontal else g[idx, c - 6:c + 7].T).astype(np.float32)
+        dark = win < paper - 25
+        hit = dark.any(axis=0)
+        seen.append(float(hit.mean()))
+        widths.append(float(np.median(dark.sum(axis=0)[hit])) if hit.any() else 0.0)
+    return np.array(widths), np.array(seen)
+
+
+def test_thin_lines(save_dir):
+    print("\n[10] Notebook lines: thin, even, complete (webcam view)")
+    from core.document_detector import capture_blur_px
+    page, m = synthetic.render_copybook_page(seed=31)
+    lit = synthetic.apply_lighting(page, seed=31)
+    view, up = synthetic.webcam_view(lit, page_px=900, blur=1.0, seed=31)       # 1080p webcam
+    blur = capture_blur_px(up)
+    H, W = page.shape[:2]
+    step = int(round(42 * W / 1240.0))
+    rows, cols = list(range(step // 2, H, step)), list(range(step // 2, W, step))
+    n_true = len(rows) + len(cols) + 1                                           # + red margin line
+    clear = cv2.dilate((m["ink"] | m["pencil"] | m["margin"]).astype(np.uint8), np.ones((15, 15), np.uint8)) == 0
+    for prof in ("pencil", "bw", "natural"):
+        d = optimize(view, prof, blur)
+        out, dbg = enhance(view, d.params.copy(lines="thin"), blur_px=blur)
+        wd, seen = _line_stats(out, rows[2:-2], clear)
+        check(f"{prof}: every printed line found and redrawn", dbg["lines"] >= 0.95 * n_true,
+              f"{dbg['lines']} of {n_true} lines")
+        check(f"{prof}: lines thin and the same width", wd.max() <= 2 and np.median(wd) <= 1.5,
+              f"width px median {np.median(wd):.0f}, max {wd.max():.0f}")
+        check(f"{prof}: lines visible along their length", float(np.median(seen)) >= 0.95,
+              f"visible median {np.median(seen):.0%}, worst line {seen.min():.0%}")
+        if save_dir:
+            cv2.imwrite(os.path.join(save_dir, f"thin_lines_{prof}.png"), out)
+    d = optimize(lit, "bw")
+    bw, _ = enhance(lit, d.params.copy(lines="thin", stroke_weight=0.0))
+    ink_core = cv2.erode(m["ink"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    check("B&W: handwriting crossing the redrawn grid survives", float((bw[ink_core] == 0).mean()) > 0.9,
+          f"ink recall {(bw[ink_core] == 0).mean():.1%}")
+    plain, _ = synthetic.render_page(seed=9)
+    for name, img in (("flat", synthetic.apply_lighting(plain, seed=9)),
+                      ("webcam", synthetic.webcam_view(synthetic.apply_lighting(plain, seed=9), 620, 1.1, seed=9)[0])):
+        _, dbg = enhance(img, optimize(img, "pencil").params.copy(lines="thin"), blur_px=2.8 if name == "webcam" else 1.0)
+        check(f"no lines invented on a plain page ({name})", dbg["lines"] == 0, f"{dbg['lines']} lines")
+    ruled, _ = synthetic.render_page(seed=5, ruled=True)
+    n_ruled = len(range(180, ruled.shape[0] - 80, 62))
+    _, dbg = enhance(synthetic.apply_lighting(ruled, seed=5), optimize(ruled, "pencil").params.copy(lines="thin"))
+    check("ruled page: each ruled line found once", abs(dbg["lines"] - n_ruled) <= 1, f"{dbg['lines']} of {n_ruled}")
+
+
+def test_clarity_and_natural(save_dir):
+    print("\n[11] Blurry webcam handwriting stays legible; Natural Color keeps the colours")
+    from core.auto_optimizer import apply_overrides, DEFAULT_OVERRIDES
+    from core.document_detector import capture_blur_px
+    page, masks = synthetic.render_page(seed=9)
+    view, up = synthetic.webcam_view(synthetic.apply_lighting(page, seed=9, noise=0), 620, 1.1, 60, seed=9)
+    blur = capture_blur_px(up)
+    ink = (masks["ink"] | masks["pencil"]).astype(np.uint8)
+    k = lambda r: cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))  # noqa: E731
+    core = cv2.erode(ink, k(1)) > 0
+    gaps = (cv2.dilate(ink, k(5)) > 0) & ~(cv2.dilate(ink, k(2)) > 0)        # gaps right next to strokes
+    far = ~(cv2.dilate(ink, k(12)) > 0)
+    for prof in ("pencil", "bw", "color", "natural"):
+        d = optimize(view, prof, blur)
+        out, _ = enhance(view, apply_overrides(d.params, DEFAULT_OVERRIDES), blur_px=blur)
+        g = out if out.ndim == 2 else cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+        paper = float(np.median(g[far]))
+        recall = float((g[core] < paper - 60).mean())
+        merged = float((g[gaps] < paper - 60).mean())
+        check(f"{prof}: letters stay apart (no overlapping strokes)", merged < 0.08 and recall >= (0.8 if prof == "natural" else 0.9),
+              f"dark pixels in the gaps {merged:.1%} (was ~25 %), stroke recall {recall:.0%}")
+        if save_dir:
+            cv2.imwrite(os.path.join(save_dir, f"webcam_{prof}.png"), out)
+
+    page, masks = synthetic.render_page(seed=8, highlighter=True)
+    cream = synthetic.tint_paper(page)
+    lit = synthetic.apply_lighting(cream, seed=8)
+    strokes = masks["ink"] | masks["pencil"] | masks["highlight"]
+    paper = ~(cv2.dilate(strokes.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0)
+    hl = cv2.erode(masks["highlight"].astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    hl &= ~(cv2.dilate((masks["ink"] | masks["pencil"]).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0)
+    nat, _ = enhance(lit, apply_overrides(optimize(lit, "natural").params, DEFAULT_OVERRIDES))
+    mag, _ = enhance(lit, apply_overrides(optimize(lit, "color").params, DEFAULT_OVERRIDES))
+    src_bgr, nat_bgr, mag_bgr = (np.median(x[paper], axis=0) for x in (cream, nat, mag))
+    check("Natural Color keeps cream paper cream (Magic Color whitens it)",
+          nat.ndim == 3 and np.abs(nat_bgr - src_bgr).max() < 20 and abs(mag_bgr[2] - mag_bgr[0]) < 8,
+          f"paper BGR original {src_bgr} -> natural {nat_bgr}, magic {mag_bgr}")
+    lit_delta = grid_delta(cv2.cvtColor(lit, cv2.COLOR_BGR2GRAY), paper)
+    nat_delta = grid_delta(cv2.cvtColor(nat, cv2.COLOR_BGR2GRAY), paper)
+    check("Natural Color evens out the lighting", lit_delta > 60 and nat_delta < 15, f"{lit_delta:.0f} -> {nat_delta:.1f} levels")
+    hue = lambda img: float(np.median(cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[:, :, 0][hl]))  # noqa: E731
+    check("Natural Color keeps the highlighter's hue", abs(hue(nat) - hue(cream)) <= 3,
+          f"hue {hue(cream):.0f} -> {hue(nat):.0f} (Magic Color {hue(mag):.0f})")
+    if save_dir:
+        cv2.imwrite(os.path.join(save_dir, "natural_input.jpg"), lit)
+        cv2.imwrite(os.path.join(save_dir, "natural_color.jpg"), nat)
 
 
 def test_modes_and_io():
@@ -350,17 +450,17 @@ def test_regressions():
     # while the optimiser search for Magic Color (~150-250 ms) is still running.
     real_optimize, started, release = pipeline.optimize, threading.Event(), threading.Event()
 
-    def paused_optimize(img, force):
+    def paused_optimize(*args, **kwargs):
         started.set()
         release.wait(30)
-        return real_optimize(img, force)
+        return real_optimize(*args, **kwargs)
 
     pipeline.optimize = paused_optimize
     try:
         p.profile = "color"
         t = threading.Thread(target=pipeline.render, args=(p,))
         t.start()
-        started.wait(30)
+        replayed = started.wait(30)
         p.profile = "pencil"
         release.set()
         t.join()
@@ -369,8 +469,9 @@ def test_regressions():
     cache = {k: v.profile for k, v in p._decisions.items()}
     pipeline.render(p)                                     # the UI re-renders (page was marked dirty)
     check("preset changed mid-optimisation: cache not mixed up",
-          all(k in ("auto", v) for k, v in cache.items()) and p.decision.profile == "pencil" and p.result.ndim == 2,
-          f"cache {cache}, Pencil selected -> rendered {p.decision.profile}")
+          replayed and all(k in ("auto", v) for k, v in cache.items()) and p.decision.profile == "pencil"
+          and p.result.ndim == 2, f"interleaving replayed={replayed}, cache {cache}, Pencil selected -> "
+          f"rendered {p.decision.profile}")
     fresh = not p.is_stale
     p.overrides = {**p.overrides, "stroke": 5}
     stale = p.is_stale
@@ -405,6 +506,8 @@ def main():
     test_copybook_and_strokes(args.save)
     test_modes_and_io()
     test_regressions()
+    test_thin_lines(args.save)
+    test_clarity_and_natural(args.save)
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
     return 1 if failed else 0

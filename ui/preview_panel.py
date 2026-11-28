@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from core.auto_optimizer import DEFAULT_OVERRIDES, PROFILE_LABELS
@@ -125,7 +125,7 @@ class PreviewPanel(QWidget):
         self.group = QButtonGroup(self)
         self.group.setExclusive(True)
         self.profile_buttons = {}
-        for key in ("auto", "color", "pencil", "bw", "original"):
+        for key in ("auto", "color", "natural", "pencil", "bw", "original"):
             b = QPushButton(PROFILE_LABELS[key].replace("&", "&&"))   # '&' is a Qt mnemonic marker
             b.setCheckable(True)
             b.setObjectName("preset")
@@ -183,15 +183,11 @@ class PreviewPanel(QWidget):
         lines_row = QHBoxLayout()
         lines_row.addWidget(QLabel("Ruled / grid lines"))
         self.lines = QComboBox()
-        for label, key in (("Fade", "fade"), ("Remove", "remove"), ("Keep", "keep")):
+        for label, key in (("Thin & even", "thin"), ("Fade", "fade"), ("Remove", "remove"), ("Keep as photographed", "keep")):
             self.lines.addItem(label, key)
         self.lines.currentIndexChanged.connect(self._emit_overrides)
         lines_row.addWidget(self.lines, 1)
         sl.addLayout(lines_row)
-        self.fingers = QCheckBox("Remove fingers / hands (fill with blank paper)")
-        self.fingers.setChecked(True)
-        self.fingers.toggled.connect(self._emit_overrides)
-        sl.addWidget(self.fingers)
         reset = QPushButton("Reset adjustments")
         reset.clicked.connect(self.reset_sliders)
         sl.addWidget(reset)
@@ -243,7 +239,6 @@ class PreviewPanel(QWidget):
         self.stroke.setValue(int(overrides.get("stroke", DEFAULT_OVERRIDES["stroke"])))
         idx = self.lines.findData(overrides.get("lines", DEFAULT_OVERRIDES["lines"]))
         self.lines.setCurrentIndex(max(0, idx))
-        self.fingers.setChecked(bool(overrides.get("fingers", True)))
         self._silent = False
 
     def _stroke_label(self, v: int):
@@ -259,7 +254,7 @@ class PreviewPanel(QWidget):
         if decision.profile != "original":
             detail = (f"<br><span style='color:#94a3b8'>γ={p.gamma:.2f} · CLAHE {p.clahe_clip:.1f} · "
                       f"unsharp α={p.unsharp_amount:.2f}"
-                      + (f" · Sauvola k={p.sauvola_k:.2f}" if decision.profile == "bw" else "") + "</span>")
+                      + (f" · ink threshold {p.ink_threshold:.2f}" if decision.profile == "bw" else "") + "</span>")
         self.decision.setText(prefix + decision.reason + detail)
 
     def set_images(self, before, after):
@@ -274,14 +269,12 @@ class PreviewPanel(QWidget):
             s.setValue(DEFAULT_OVERRIDES[k])
         self.stroke.setValue(DEFAULT_OVERRIDES["stroke"])
         self.lines.setCurrentIndex(max(0, self.lines.findData(DEFAULT_OVERRIDES["lines"])))
-        self.fingers.setChecked(True)
         self._silent = False
         self._emit_overrides()
 
     def overrides(self) -> dict:
         o = {k: s.value() for k, (s, _) in self.sliders.items()}
-        o.update({"stroke": self.stroke.value(), "lines": self.lines.currentData() or "fade",
-                  "fingers": self.fingers.isChecked()})
+        o.update({"stroke": self.stroke.value(), "lines": self.lines.currentData() or "thin"})
         return o
 
     def _emit_overrides(self, *_):

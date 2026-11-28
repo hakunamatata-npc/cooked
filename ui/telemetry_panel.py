@@ -80,7 +80,6 @@ class TelemetryPanel(QScrollArea):
             ("evidence", "Verification"),
             ("aspect", "Recovered aspect"),
             ("size", "Output size"),
-            ("fingers", "Fingers / hands"),
             ("lines", "Ruled / grid lines"),
         ])
         lay.addWidget(self.geo)
@@ -168,10 +167,7 @@ class TelemetryPanel(QScrollArea):
                                      f"border sides {det.get('border_sides', 0)}")
         else:
             self.geo.set("evidence", "–")
-        hi = page.hand_info or {}
-        self.geo.set("fingers", f"{hi.get('finger_blobs', 0)} removed ({hi.get('finger_frac', 0):.1%} of page)"
-                     if page.overrides.get("fingers", True) else "removal off")
-        self.geo.set("lines", f"{page.lines_found} found · {page.overrides.get('lines', 'fade')}"
+        self.geo.set("lines", f"{page.lines_found} found · {page.overrides.get('lines', 'thin')}"
                               f" · stroke {page.overrides.get('stroke', 0) / 10:+.1f}px")
         if page.warp_info.get("deskew_deg"):
             self.geo.set("size", f"deskewed {page.warp_info['deskew_deg']:+.1f}°")
@@ -192,7 +188,7 @@ class TelemetryPanel(QScrollArea):
             p = d.params
             o("params", f"γ {p.gamma:.2f} · illum {p.illum_strength:.2f} · CLAHE {p.clahe_clip:.2f}\n"
                         f"unsharp σ {p.unsharp_sigma:.2f} α {p.unsharp_amount:.2f} · bilateral {p.denoise_sigma:.0f}\n"
-                        f"white P{p.white_pct:.0f} · Sauvola w {p.sauvola_window} k {p.sauvola_k:.2f}")
+                        f"white P{p.white_pct:.0f} · B&W ink threshold {p.ink_threshold:.2f} · separation {p.separation:.1f}")
             m = d.metrics
             if m:
                 o("content", f"ink {m['ink_density']:.1%} · ink R̃ {m['ink_reflectance_median']:.2f} · "
@@ -203,7 +199,7 @@ class TelemetryPanel(QScrollArea):
                 best = max(d.search, key=lambda r: r["score"])
                 o("search", f"{len(d.search)} candidates in {d.elapsed_ms:.0f} ms, best score {best['score']:.2f}")
         t = page.timings
-        order = ["fusion_ms", "detect_ms", "warp_ms", "fingers_ms", "optimize_ms", "enhance_ms", "total_ms"]
+        order = ["fusion_ms", "detect_ms", "warp_ms", "optimize_ms", "enhance_ms", "total_ms"]
         self.timing.set("t", "  ".join(f"{k[:-3]} {t[k]:.0f}" for k in order if k in t) + "  (ms)")
 
         stages = [page.reference, page.source, page.warped, colorize_field(page.illumination), page.result]

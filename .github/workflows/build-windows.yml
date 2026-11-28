@@ -29,6 +29,9 @@ jobs:
 
       - name: Build, test and verify (build_exe.bat)
         shell: cmd
+        env:                                 # build_exe.bat verifies the .exe files under %TEMP%
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: build_exe.bat
 
       - name: Upload standalone .exe
@@ -50,6 +53,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: selftest-results
-          path: ${{ runner.temp }}\ssverify\**\*.json
+          path: ${{ runner.temp }}/ssverify/**/*.json
           if-no-files-found: ignore
           retention-days: 7

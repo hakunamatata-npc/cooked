@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .imgutils import estimate_noise_sigma, odd, resize_long
+from .imgutils import estimate_noise_sigma, resize_long
 from .photometric_engine import REF_LONG, EnhanceParams, divide_illumination, enhance, estimate_illumination
 
 try:                                   # scipy is used for connected-line labelling
@@ -27,15 +27,16 @@ except Exception:                      # pragma: no cover - graceful degradation
 PROFILE_LABELS = {
     "auto": "Auto-Optimal",
     "color": "Magic Color",
+    "natural": "Natural Color",
     "pencil": "Pencil & Math Safe",
     "bw": "Crisp B&W",
     "original": "Original (Cropped Only)",
 }
 
 # stroke: tenths of a pixel at the reference size (-6 = "slightly thinner" default)
-# lines: keep | fade | remove   fingers: replace hands/fingers with blank paper
+# lines: thin (redrawn thin and even) | fade | remove | keep  (ruled/grid lines of the notebook)
 DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100,
-                     "stroke": -6, "lines": "fade", "fingers": True}
+                     "stroke": -6, "lines": "thin"}
 
 
 @dataclass
@@ -149,13 +150,13 @@ def _base_params(profile: str, m: dict) -> EnhanceParams:
         profile=profile,
         illum_strength=1.0 if m["shadow_strength"] > 0.06 else 0.85,
         white_pct=float(np.clip(100.0 * (1.0 - m["ink_density"]) - 15.0, 40.0, 85.0)),
-        gamma=gamma if profile != "color" else float(np.clip(gamma, 1.0, 1.4)),
+        gamma=gamma if profile not in ("color", "natural") else float(np.clip(gamma, 1.0, 1.4 if profile == "color" else 1.25)),
         clahe_clip=clahe,
         denoise_sigma=float(np.clip(m["noise_sigma"] * 5.0, 8.0, 45.0)),
         unsharp_sigma=float(np.clip(stroke * 0.45, 0.8, 2.5)),
-        unsharp_amount={"pencil": 0.9, "bw": 0.7, "color": 0.6}.get(profile, 0.8),
-        sauvola_window=odd(float(np.clip(stroke * 9.0, 21, 91))),
-        sauvola_k=0.16 if ink_med > 0.55 else 0.24,
+        unsharp_amount={"pencil": 0.9, "bw": 0.7, "color": 0.6, "natural": 0.6}.get(profile, 0.8),
+        # B&W: a faint stroke is kept down to 45 % of its own contrast, a bold one from 50 %
+        ink_threshold=0.45 if ink_med > 0.55 else 0.5,
         # Conservative: thin pencil strokes binarise into small fragments that must survive.
         despeckle_area=float(np.clip(stroke * stroke * 0.5, 3, 16)),
         saturation=1.25,
@@ -169,11 +170,11 @@ def _candidates(base: EnhanceParams) -> list[EnhanceParams]:
             for dc in (-0.7, 0.0, 0.7):
                 out.append(base.copy(gamma=max(1.0, base.gamma + dg), clahe_clip=max(1.0, base.clahe_clip + dc)))
     elif base.profile == "bw":
-        for dk in (-0.06, 0.0, 0.06):
-            for dg in (0.0, 0.3):
-                out.append(base.copy(sauvola_k=float(np.clip(base.sauvola_k + dk, 0.08, 0.45)),
-                                     gamma=base.gamma + dg))
-    elif base.profile == "color":
+        for dt in (-0.07, 0.0, 0.07):
+            for dc in (0.0, 0.7):
+                out.append(base.copy(ink_threshold=float(np.clip(base.ink_threshold + dt, 0.3, 0.7)),
+                                     clahe_clip=base.clahe_clip + dc))
+    elif base.profile in ("color", "natural"):
         for c in (1.2, 1.8, 2.6):
             for dg in (0.0, 0.25):
                 out.append(base.copy(clahe_clip=c, gamma=base.gamma + dg))
@@ -199,24 +200,27 @@ def _score(out: np.ndarray, aux: dict, profile: str) -> float:
     return float(sep - 25.0 * dirt - 0.5 * crushed + gp.mean() / 255.0)
 
 
-def optimize(page_bgr: np.ndarray, force_profile: str | None = None) -> Decision:
-    """Analyse the page and return the best profile + tuned parameters."""
+def optimize(page_bgr: np.ndarray, force_profile: str | None = None, blur_px: float = 1.0) -> Decision:
+    """Analyse the page and return the best profile + tuned parameters.
+
+    ``blur_px`` is the camera blur in pixels of ``page_bgr`` (scaled down for the proxy)."""
     t0 = time.perf_counter()
     if force_profile == "original":
         return Decision("original", EnhanceParams(profile="original"), {}, "cropped only (manual choice)",
                         [], auto=False, elapsed_ms=0.0)
     metrics, aux = analyze_content(page_bgr)
-    if force_profile in ("color", "pencil", "bw"):
+    if force_profile in ("color", "natural", "pencil", "bw"):
         profile, reason, auto = force_profile, f"{PROFILE_LABELS[force_profile]} (manual choice, auto-tuned)", False
     else:
         (profile, reason), auto = _choose_profile(metrics), True
     base = _base_params(profile, metrics)
     best, best_score, log = base, -1e9, []
+    proxy_blur = blur_px * aux["small"].shape[0] / float(page_bgr.shape[0])
     for cand in _candidates(base):
-        out, _ = enhance(aux["small"], cand, proxy=True)
+        out, _ = enhance(aux["small"], cand, proxy=True, blur_px=proxy_blur)
         sc = _score(out, aux, profile)
         log.append({"gamma": round(cand.gamma, 2), "clahe": round(cand.clahe_clip, 2),
-                    "k": round(cand.sauvola_k, 3), "score": round(sc, 3)})
+                    "thr": round(cand.ink_threshold, 3), "score": round(sc, 3)})
         if sc > best_score:
             best, best_score = cand, sc
     return Decision(profile, best, metrics, reason, log, auto=auto,

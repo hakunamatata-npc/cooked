@@ -1,7 +1,7 @@
 """End-to-end page pipeline.
 
-burst/photo -> fused master -> page geometry (auto / manual / off) -> finger removal
-            -> auto-optimiser -> photometric engine
+burst/photo -> fused master -> page geometry (auto / manual / off)
+            -> auto-optimiser -> photometric engine   (fingers holding the page are kept)
 """
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ from .auto_optimizer import DEFAULT_OVERRIDES, Decision, apply_overrides, optimi
 from .burst_fusion import fuse_burst
 from .document_detector import (find_document_quad, full_image_quad, order_corners, resize_full_frame,
                                 warp_document)
-from .hand_mask import detect_fingers, remove_fingers
 from .imgutils import resize_long, rotate90, to_gray
 from .photometric_engine import enhance
 
@@ -51,9 +50,6 @@ class ScanPage:
         self.overrides = dict(DEFAULT_OVERRIDES)
         # render products (unrotated)
         self.warped: np.ndarray | None = None      # geometry only ("before")
-        self.cleaned: np.ndarray | None = None     # after finger removal
-        self.hand_mask: np.ndarray | None = None
-        self.hand_info: dict = {}
         self.warp_info: dict = {}
         self.result: np.ndarray | None = None
         self.illumination: np.ndarray | None = None
@@ -62,7 +58,6 @@ class ScanPage:
         self.timings: dict = {}
         self.render_key: tuple | None = None      # settings_key() the current result was rendered with
         self._warp_key = None
-        self._clean_key = None
         self._decisions: dict[str, Decision] = {}
         # UI bookkeeping
         self.ui_rendering = False
@@ -135,7 +130,7 @@ def _geometry(source: np.ndarray, crop_mode: str, quad: np.ndarray):
 
 
 def render(page: ScanPage) -> ScanPage:
-    """(Re)compute geometry, finger removal and the enhanced result. Worker-thread safe
+    """(Re)compute geometry and the enhanced result. Worker-thread safe
     as long as the UI does not start two renders of the same page at once.
 
     The user-editable settings are read exactly once, up front: the GUI thread may change
@@ -156,29 +151,18 @@ def render(page: ScanPage) -> ScanPage:
         if detect is not None:
             page.warp_info["detect"] = detect
         page._warp_key = key
-        page.cleaned = None
+        page._decisions.clear()                    # the optimiser analysed the old geometry
         t["warp_ms"] = (time.perf_counter() - t0) * 1000.0
-    fingers = bool(overrides.get("fingers", True))
-    if page.cleaned is None or page._clean_key != fingers:
-        t0 = time.perf_counter()
-        if fingers:
-            page.hand_mask, page.hand_info = detect_fingers(page.warped)
-            page.cleaned = remove_fingers(page.warped, page.hand_mask)
-        else:
-            page.hand_mask, page.hand_info = None, {}
-            page.cleaned = page.warped
-        page._clean_key = fingers
-        page._decisions.clear()
-        t["fingers_ms"] = (time.perf_counter() - t0) * 1000.0
     t0 = time.perf_counter()
+    blur_px = float(page.warp_info.get("blur_px", 1.0))
     dec = page._decisions.get(profile)
     if dec is None:
-        dec = optimize(page.cleaned, None if profile == "auto" else profile)
+        dec = optimize(page.warped, None if profile == "auto" else profile, blur_px)
         page._decisions[profile] = dec
         t["optimize_ms"] = (time.perf_counter() - t0) * 1000.0
     t0 = time.perf_counter()
     params = apply_overrides(dec.params, overrides)
-    out, dbg = enhance(page.cleaned, params)
+    out, dbg = enhance(page.warped, params, blur_px=blur_px)
     t["enhance_ms"] = (time.perf_counter() - t0) * 1000.0
     page.result, page.decision, page.illumination = out, dec, dbg.get("illumination")
     page.render_key = settings_key(profile, overrides, crop_mode, quad)
