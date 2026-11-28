@@ -13,6 +13,21 @@ There is nothing to install and no internet connection is needed. It runs on the
 
 > Put the folder version somewhere with a short path, such as `C:\SchoolScanner` or the Desktop. Some bundled DLLs sit several folders deep inside it, and a very long parent path can go past Windows' 260-character limit. The standalone .exe always unpacks to a short temp path, so it isn't affected.
 
+### If Windows blocks it on another laptop
+
+The app isn't code-signed yet, so Windows doesn't know who published it. What to do depends on the message:
+
+| Message | Fix |
+|---|---|
+| Blue box: **"Windows protected your PC"** (SmartScreen) | Click **More info → Run anyway**. |
+| The file came from the internet, a chat app or Google Drive | Right-click the .exe → **Properties** → tick **Unblock** → **OK**, then start it. |
+| **"Threat found"**, or the file disappears (Defender quarantine) | Open **Windows Security → Virus & threat protection → Protection history**, select the item, then **Actions → Allow on device**. This needs an administrator; on school-managed laptops, ask IT. |
+| **"Smart App Control blocked an app"** | Unsigned apps can't run while Smart App Control is on. Use a code-signed build (below). |
+
+Prefer the **folder version** (`SchoolScanner_portable_win64.zip`). Antivirus heuristics flag it less often than the single self-extracting .exe, and it also starts faster.
+
+**Permanent fix: code signing.** Get a code-signing certificate. Options include Microsoft Trusted Signing / Artifact Signing (a low monthly fee after identity checks), an OV certificate, or a certificate your school's IT deploys to its own laptops. Then build with `set SIGN_ARGS=...` and `build_exe.bat` signs both executables. You can also report a false positive for a specific build at <https://www.microsoft.com/wdsi/filesubmission>.
+
 ## Workflow (no waiting in line)
 
 1. Choose a **Crop** mode below the camera:
@@ -22,6 +37,7 @@ There is nothing to install and no internet connection is needed. It runs on the
 2. Hold the page under the webcam. The top banner coaches the student until it turns green and says **Ready to scan!** The green page outline appears only when the detector is confident; turn it off with **Show page outline**.
 3. Press **Space**, or turn on **Auto-capture**, which fires once the checks have been green for 0.6 s. The app captures a burst of 15–20 frames and builds one clean master image from them. Auto-capture won't fire again until the page is changed or moved, so the same page is never captured twice.
 4. Review the page. Drag the divider to compare before and after, pick a preset, or fine-tune:
+   - **AI sharpen (deblur + thinner strokes)** runs a small neural network, trained for this app, that removes webcam blur and makes handwriting slightly thinner and crisper. It's fully offline, with no API or internet. 100 is the default; 0 turns it off.
    - **Stroke weight** makes handwriting thinner or bolder. The default is slightly thinner; faint pencil hairlines are never thinned away.
    - **Ruled / grid lines** can be faded (default), removed or kept. Handwriting that crosses them stays.
    - **Remove fingers / hands** (on by default) replaces fingers holding the page with blank paper.
@@ -59,6 +75,7 @@ camera ─► condition checker (640 px, ~7 ms) ─► HUD coach / auto-capture
 | Fingers | `core/hand_mask.py` | White balance to the paper colour. Skin is red-orange in Lab (a\* > 6, hue 15–68°); cream or aged paper is yellow and isn't counted. Blobs must be thicker than pen strokes and enter from the page border. Each blob's convex hull (which covers the nail) plus its shadow is filled with blank paper using Telea inpainting at low resolution, plus paper grain. |
 | Inverse projection | `core/document_detector.py` | The true aspect ratio comes from Zhang & He's closed-form focal-length and aspect-ratio formula, snapped to A4 or Letter within 5 %. There's no snapping when the page runs off-frame. Then `warpPerspective` and a 1.2 % border trim. With crop **Off**, the picture is deskewed by maximising the variance of the text-line projection profile. |
 | Photometric engine | `core/photometric_engine.py` | Models I = R·L. L is estimated by morphological closing, then median and Gaussian smoothing, and R = I / L. Then:<br>• a percentile white/black stretch<br>• ruled/grid line fading: long straight structures spanning more than 50 % of the page and lighter than the ink<br>• γ, and a CLAHE that only darkens ink-range pixels<br>• bilateral denoise, and an unsharp mask with a noise threshold and halo clamp<br>• a stroke-weight adjustment that protects hairlines<br>B&W uses Sauvola thresholding at 2× supersampling with contour smoothing, so edges are smooth and the weight can be thinned in half-pixel steps, then speckle removal. |
+| AI ink enhancer | `core/ink_ai.py`, `models/ink_enhancer.onnx` | A residual CNN with 7 layers of 3×3 convolutions (dilations 1-1-2-3-2-1, 24 channels, ~27 k parameters, 23 px receptive field). It runs on the illumination-normalised page at native camera resolution (about 1300 px), in overlapping 256 px tiles. The correction is upsampled back to the full-resolution page. It runs with OpenCV's DNN module, so there's no PyTorch at runtime.<br>Trained by `tools/train_ink_net.py` on generated pairs (`tools/ink_data.py`): script and print handwriting, maths symbols and curves on grid or ruled paper. Inputs are degraded like a webcam (Gaussian, defocus or motion blur, resampling, contrast loss, uneven light, noise, JPEG, bolder strokes); targets are crisp, slightly thinner strokes. |
 | Auto-optimizer | `core/auto_optimizer.py` | Measures colour saturation after white balance, ink density and median ink reflectance, illumination non-uniformity, noise σ, stroke width, and ruled/grid lines (`scipy.ndimage.label`). Chooses a profile and then scores 6–9 parameter sets on a 640 px proxy: separation between ink and paper, minus penalties for dirty paper and lost strokes. |
 | PDF | `core/pdf_exporter.py` | `img2pdf` A4 pages oriented automatically. B&W pages are stored as 1-bit PNG (lossless and tiny), grey and colour pages as JPEG q82. Falls back to Pillow if `img2pdf` fails. |
 
@@ -71,6 +88,13 @@ build_exe.bat
 ```
 
 The script creates or reuses `.venv` and installs the pinned `requirements.txt`. It then generates the icon, runs `test_pipeline.py` (48 checks on synthetic pages with known ground truth: fingers, a second sheet nearby, grid copybooks, stroke weight, crop modes, EXIF, the auto-capture gate) and runs PyInstaller with `SchoolScanner.spec`, which builds both outputs from one analysis. Finally it runs `--selftest` inside both compiled executables and checks that each one writes a PDF. It also opens the real window once with `--smoke-gui`, which fails the build if anything is logged as an error, including on close.
+
+The trained model, `models/ink_enhancer.onnx`, is committed, so a normal build doesn't need PyTorch. To retrain it:
+
+```bat
+pip install -r requirements-train.txt
+python tools\train_ink_net.py --steps 5000
+```
 
 Other entry points:
 
@@ -94,6 +118,10 @@ core/condition_checker.py
 core/burst_fusion.py
 core/document_detector.py  hypothesis-and-verify page detection + inverse projection
 core/hand_mask.py        finger/hand detection and blank-paper fill
+core/ink_ai.py           offline AI ink enhancer (ONNX via OpenCV DNN, tiled)
+models/ink_enhancer.onnx trained handwriting deblur/thinning network
+tools/ink_data.py        synthetic webcam-degraded handwriting pairs (training data)
+tools/train_ink_net.py   trains the network and exports ONNX (needs requirements-train.txt)
 core/photometric_engine.py
 core/auto_optimizer.py
 core/pipeline.py         ScanPage model, non-destructive re-render (crop/profile/sliders/rotate)

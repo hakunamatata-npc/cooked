@@ -52,6 +52,7 @@ class EnhanceParams:
     despeckle_area: float = 8.0     # px^2 @ REF_LONG
     stroke_weight: float = -0.6     # px @ REF_LONG; < 0 thinner strokes, > 0 bolder
     lines: str = "fade"             # ruled/grid lines: keep | fade | remove
+    ai_strength: float = 1.0        # offline AI handwriting enhancer (deblur + thin), 0 = off
     brightness: float = 0.0         # manual override, -100..100
     contrast: float = 0.0           # manual override, -100..100
 
@@ -294,8 +295,13 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
     """
     h, w = page_bgr.shape[:2]
     f = max(h, w) / REF_LONG                      # spatial scale factor
-    p = params.copy(lines="keep", stroke_weight=0.0) if proxy else params
+    p = params.copy(lines="keep", stroke_weight=0.0, ai_strength=0.0) if proxy else params
     debug: dict = {}
+    use_ai = p.ai_strength > 0.01 and p.profile != "original"
+    if use_ai:
+        from .ink_ai import enhance_ink
+        # the network already deblurs/denoises: soften the classical sharpening + denoise
+        p = p.copy(unsharp_amount=p.unsharp_amount * 0.4, denoise_sigma=min(p.denoise_sigma, 10.0))
 
     if p.profile == "original":
         out = apply_brightness_contrast(page_bgr, p.brightness, p.contrast)
@@ -314,6 +320,8 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
         R, debug["lines"] = suppress_lines(R, cv2.cvtColor(R, cv2.COLOR_BGR2GRAY), p.lines)
         lab = cv2.cvtColor(R, cv2.COLOR_BGR2LAB)
         L = lab[:, :, 0]
+        if use_ai:
+            L, debug["ai"] = enhance_ink(L, p.ai_strength)
         L = gamma_lut(L, p.gamma)
         L = ink_selective_clahe(L, p.clahe_clip, p.clahe_grid)
         L = unsharp_mask(L, sigma, p.unsharp_amount, p.unsharp_threshold)
@@ -334,9 +342,13 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
         field = estimate_illumination(L)
         R = divide_illumination(L, field, p.illum_strength)
         R = percentile_stretch(R, p.black_pct, p.white_pct, p.white_margin).astype(np.uint8)
-        if p.denoise_sigma > 0:
-            R = cv2.bilateralFilter(R, 5, p.denoise_sigma, 3)
+        # Grid/ruled lines are faded first, while they are still smooth and continuous;
+        # the AI would otherwise sharpen them into crisp (darker, dotted) lines.
         R, debug["lines"] = suppress_lines(R, R, "remove" if (p.lines == "fade" and p.profile == "bw") else p.lines)
+        if use_ai:
+            R, debug["ai"] = enhance_ink(R, p.ai_strength)
+        elif p.denoise_sigma > 0:
+            R = cv2.bilateralFilter(R, 5, p.denoise_sigma, 3)
         g = gamma_lut(R, p.gamma)
         g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
         g = unsharp_mask(g, sigma, p.unsharp_amount, p.unsharp_threshold)

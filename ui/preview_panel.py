@@ -147,7 +147,8 @@ class PreviewPanel(QWidget):
         grid.setHorizontalSpacing(8)
         grid.setVerticalSpacing(4)
         self.sliders: dict[str, tuple[QSlider, QLabel]] = {}
-        specs = [("brightness", "Brightness", -100, 100), ("contrast", "Contrast", -100, 100),
+        specs = [("ai", "AI sharpen (deblur + thinner strokes)", 0, 100),
+                 ("brightness", "Brightness", -100, 100), ("contrast", "Contrast", -100, 100),
                  ("sharpness", "Sharpness", 0, 200), ("shadow", "Shadow removal", 0, 100)]
         for row, (key, label, lo, hi) in enumerate(specs):
             s = QSlider(Qt.Orientation.Horizontal)

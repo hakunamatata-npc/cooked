@@ -337,6 +337,59 @@ def test_modes_and_io():
           f"fired={fired} same-page={again} after-change={rearmed}")
 
 
+def test_ai_enhancer(save_dir):
+    print("\n[9] Offline AI ink enhancer (deblur + thinner strokes)")
+    from core import ink_ai
+    ok = ink_ai.available()
+    check("AI model bundled and loads with OpenCV DNN", ok, ink_ai.status())
+    if not ok:
+        return
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools"))
+    from ink_data import batch
+    x, y = batch(np.random.default_rng(424242), 64, 128)          # held-out seed
+    x, y = x[:, 0], y[:, 0]
+    o = np.stack([ink_ai.enhance_ink((xi * 255).astype(np.uint8), 1.0, work_long=4000)[0] / 255.0 for xi in x])
+
+    def psnr(a, b):
+        return 10 * np.log10(1.0 / max(float(((a - b) ** 2).mean()), 1e-10))
+
+    p_in, p_out = psnr(x, y), psnr(o, y)
+    check("AI restores unseen blurred handwriting", p_out > p_in + 3.0, f"PSNR {p_in:.1f} -> {p_out:.1f} dB")
+    t_ink = y < 0.6
+    a_t, a_in, a_out = int(t_ink.sum()), int((x < 0.6).sum()), int((o < 0.6).sum())
+    check("AI strokes closer to the thin target", abs(a_out - a_t) < abs(a_in - a_t),
+          f"dark-ink pixels target {a_t}, input {a_in}, AI {a_out}")
+    # Full default chain at native resolution: AI + default stroke weight (-0.6 px @ 2000 px
+    # page ~= -0.3 px at camera resolution) should land on the thin target stroke width.
+    from core.photometric_engine import adjust_stroke_weight
+    chain = np.stack([adjust_stroke_weight((oi * 255).astype(np.uint8), -0.3) for oi in o]) / 255.0
+    ratio = float((chain < 0.6).sum()) / max(a_t, 1)
+    rec_chain = float(((chain < 0.8) & t_ink).sum()) / max(a_t, 1)
+    check("AI + default thinning gives the thin target width", 0.85 <= ratio <= 1.12 and rec_chain > 0.9,
+          f"stroke area {ratio:.2f}x target (AI alone {a_out / max(a_t, 1):.2f}x), recall {rec_chain:.1%}")
+    rec = float(((o < 0.8) & t_ink).sum()) / max(a_t, 1)
+    check("AI keeps every stroke (recall)", rec > 0.9, f"{rec:.1%} of target ink present")
+
+    def edge_energy(a):
+        gx = cv2.Sobel(a.astype(np.float32), cv2.CV_32F, 1, 0)
+        gy = cv2.Sobel(a.astype(np.float32), cv2.CV_32F, 0, 1)
+        return float(np.sqrt(gx * gx + gy * gy).mean())
+
+    e_in, e_out, e_t = (np.mean([edge_energy(a) for a in arr]) for arr in (x, o, y))
+    check("AI sharpens edges", e_out > 1.2 * e_in, f"edge energy {e_in:.3f} -> {e_out:.3f} (target {e_t:.3f})")
+    page, _ = synthetic.render_copybook_page(seed=91, width=1700)
+    g = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    ink_ai.enhance_ink(g[:300, :300])                               # warm-up
+    t0 = time.perf_counter()
+    _, info = ink_ai.enhance_ink(g)
+    dt = time.perf_counter() - t0
+    check("AI speed per page", dt < 2.0, f"{dt:.2f}s for {g.shape[1]}x{g.shape[0]} (net at {info.get('ai_res')})")
+    if save_dir:
+        rows = [np.hstack([x[i], np.ones((128, 4)), o[i], np.ones((128, 4)), y[i]]) for i in range(6)]
+        cv2.imwrite(os.path.join(save_dir, "ai_pairs_in_out_target.png"),
+                    (np.clip(np.vstack(rows), 0, 1) * 255).astype(np.uint8))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", help="folder for intermediate images and the PDF")
@@ -352,6 +405,7 @@ def main():
     test_fingers_and_detection(args.save)
     test_copybook_and_strokes(args.save)
     test_modes_and_io()
+    test_ai_enhancer(args.save)
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
     return 1 if failed else 0

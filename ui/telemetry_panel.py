@@ -82,6 +82,7 @@ class TelemetryPanel(QScrollArea):
             ("size", "Output size"),
             ("fingers", "Fingers / hands"),
             ("lines", "Ruled / grid lines"),
+            ("ai", "AI ink enhancer"),
         ])
         lay.addWidget(self.geo)
 
@@ -170,8 +171,12 @@ class TelemetryPanel(QScrollArea):
                      if page.overrides.get("fingers", True) else "removal off")
         self.geo.set("lines", f"{page.lines_found} found · {page.overrides.get('lines', 'fade')}"
                               f" · stroke {page.overrides.get('stroke', 0) / 10:+.1f}px")
-        if page.warp_info.get("deskew_deg"):
-            self.geo.set("size", f"deskewed {page.warp_info['deskew_deg']:+.1f}°")
+        ai = page.ai_info or {}
+        if ai.get("ai") == "ink-net":
+            self.geo.set("ai", f"CNN on {ai['ai_res'][0]}×{ai['ai_res'][1]} px in {ai['ai_ms']:.0f} ms "
+                               f"· strength {page.overrides.get('ai', 100)} %")
+        else:
+            self.geo.set("ai", str(ai.get("ai", "off")))
         if page.warp_info.get("aspect"):
             snap = page.warp_info.get("snapped")
             self.geo.set("aspect", f"{page.warp_info['aspect']:.3f} via {page.warp_info.get('aspect_method')}"

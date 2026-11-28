@@ -54,6 +54,7 @@ class ScanPage:
         self.illumination: np.ndarray | None = None
         self.decision: Decision | None = None
         self.lines_found = 0
+        self.ai_info: dict = {}
         self.timings: dict = {}
         self._warp_key = None
         self._clean_key = None
@@ -158,6 +159,7 @@ def render(page: ScanPage) -> ScanPage:
     t["enhance_ms"] = (time.perf_counter() - t0) * 1000.0
     page.result, page.decision, page.illumination = out, dec, dbg.get("illumination")
     page.lines_found = int(dbg.get("lines", 0))
+    page.ai_info = dbg.get("ai", {"ai": "off"})
     page.timings.update({k: round(v, 1) for k, v in t.items()})
     return page
 

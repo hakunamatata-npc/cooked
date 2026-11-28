@@ -1,0 +1,6 @@
+# Only needed to (re)train the AI ink enhancer: python tools/train_ink_net.py
+# The app and the .exe do NOT need these - they run models/ink_enhancer.onnx with OpenCV.
+-r requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+onnx

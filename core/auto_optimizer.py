@@ -35,7 +35,7 @@ PROFILE_LABELS = {
 # stroke: tenths of a pixel at the reference size (-6 = "slightly thinner" default)
 # lines: keep | fade | remove   fingers: replace hands/fingers with blank paper
 DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100,
-                     "stroke": -6, "lines": "fade", "fingers": True}
+                     "ai": 100, "stroke": -6, "lines": "fade", "fingers": True}
 
 
 @dataclass
@@ -143,7 +143,9 @@ def _choose_profile(m: dict) -> tuple[str, str]:
 def _base_params(profile: str, m: dict) -> EnhanceParams:
     ink_med = m["ink_reflectance_median"]
     stroke = m["stroke_width_px"]
-    gamma = float(np.clip(1.0 + (ink_med - 0.35) * 2.2, 1.0, 2.2))
+    # Capped: a strong gamma also darkens the blur halo around strokes and makes faint
+    # pen look bloated; contrast recovery is left to CLAHE and the AI enhancer.
+    gamma = float(np.clip(1.0 + (ink_med - 0.35) * 2.2, 1.0, 1.7))
     clahe = float(np.clip(1.5 + 3.0 * max(0.0, ink_med - 0.4), 1.5, 3.5))
     return EnhanceParams(
         profile=profile,
@@ -165,7 +167,7 @@ def _base_params(profile: str, m: dict) -> EnhanceParams:
 def _candidates(base: EnhanceParams) -> list[EnhanceParams]:
     out = []
     if base.profile == "pencil":
-        for dg in (-0.3, 0.0, 0.3):
+        for dg in (-0.3, 0.0, 0.2):
             for dc in (-0.7, 0.0, 0.7):
                 out.append(base.copy(gamma=max(1.0, base.gamma + dg), clahe_clip=max(1.0, base.clahe_clip + dc)))
     elif base.profile == "bw":
@@ -234,4 +236,5 @@ def apply_overrides(params: EnhanceParams, overrides: dict | None) -> EnhancePar
         contrast=float(o["contrast"]),
         stroke_weight=float(o["stroke"]) / 10.0,
         lines=str(o["lines"]),
+        ai_strength=float(o["ai"]) / 100.0,
     )

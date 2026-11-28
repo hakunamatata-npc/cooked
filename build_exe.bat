@@ -6,6 +6,9 @@ rem   4. PyInstaller (onedir + onefile)   5. run self-test inside both .exe
 rem ======================================================================
 setlocal EnableExtensions
 cd /d "%~dp0"
+rem Output folder (override with "set DISTDIR=..." e.g. while an older copy in dist\ is running,
+rem because Windows locks a running .exe and the build could not replace it).
+if not defined DISTDIR set "DISTDIR=dist"
 rem "build_exe.bat verify" re-runs only the binary verification step.
 if /i "%~1"=="verify" goto :verify
 
@@ -27,7 +30,16 @@ echo [3/5] Running headless pipeline tests...
 "%PY%" test_pipeline.py || goto :fail
 
 echo [4/5] Building executables with PyInstaller...
-"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN SchoolScanner.spec || goto :fail
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN --distpath "%DISTDIR%" SchoolScanner.spec || goto :fail
+
+rem Optional code signing (the real fix for SmartScreen / Smart App Control blocks).
+rem   set SIGN_ARGS=/fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a
+rem   (or /f cert.pfx /p password, or your Trusted Signing dlib arguments)
+if defined SIGN_ARGS (
+    echo Signing executables...
+    signtool sign %SIGN_ARGS% "%DISTDIR%\SchoolScanner\SchoolScanner.exe" || goto :fail
+    signtool sign %SIGN_ARGS% "%DISTDIR%\SchoolScanner_Standalone.exe" || goto :fail
+)
 
 :verify
 echo [5/5] Verifying compiled binaries...
@@ -36,9 +48,9 @@ rem for the bundled DLLs (the same advice applies to where users unzip the folde
 rem robocopy (unlike xcopy) copes with long source paths; exit codes < 8 mean success.
 set "VERIFY=%TEMP%\ssverify"
 if exist "%VERIFY%" rmdir /s /q "%VERIFY%"
-robocopy "dist\SchoolScanner" "%VERIFY%\SchoolScanner" /E /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%DISTDIR%\SchoolScanner" "%VERIFY%\SchoolScanner" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
-robocopy "dist" "%VERIFY%" "SchoolScanner_Standalone.exe" /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%DISTDIR%" "%VERIFY%" "SchoolScanner_Standalone.exe" /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
 start "" /wait "%VERIFY%\SchoolScanner\SchoolScanner.exe" --selftest "%VERIFY%\onedir"
 if errorlevel 1 goto :fail_verify
@@ -52,8 +64,8 @@ if errorlevel 1 goto :fail_verify
 
 echo.
 echo BUILD OK
-echo   dist\SchoolScanner_Standalone.exe
-echo   dist\SchoolScanner\SchoolScanner.exe
+echo   %DISTDIR%\SchoolScanner_Standalone.exe
+echo   %DISTDIR%\SchoolScanner\SchoolScanner.exe
 exit /b 0
 
 :fail_verify

@@ -1,0 +1,30 @@
+# Windows version resource embedded into both .exe files (see SchoolScanner.spec).
+# Unsigned executables without any metadata are treated as more suspicious by
+# SmartScreen / antivirus heuristics; this gives Windows a proper product identity.
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 2, 0, 0),
+    prodvers=(1, 2, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '040904B0',
+        [StringStruct('CompanyName', 'SchoolScanner'),
+         StringStruct('FileDescription', 'SchoolScanner - offline homework scanner'),
+         StringStruct('FileVersion', '1.2.0.0'),
+         StringStruct('InternalName', 'SchoolScanner'),
+         StringStruct('LegalCopyright', 'SchoolScanner contributors'),
+         StringStruct('OriginalFilename', 'SchoolScanner.exe'),
+         StringStruct('ProductName', 'SchoolScanner'),
+         StringStruct('ProductVersion', '1.2.0.0')])
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)

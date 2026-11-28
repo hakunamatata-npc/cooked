@@ -10,9 +10,11 @@ datas = [
     (os.path.join(ROOT, "ui", "styles.qss"), "ui"),
     (os.path.join(ROOT, "ui", "icon.png"), "ui"),
     (os.path.join(ROOT, "ui", "icon.ico"), "ui"),
+    (os.path.join(ROOT, "models", "ink_enhancer.onnx"), "models"),   # offline AI ink enhancer
 ]
 
 excludes = [
+    "torch", "torchvision", "onnx", "onnxscript", "sympy", "networkx",   # training-only tooling
     "tkinter", "_tkinter", "matplotlib", "IPython", "pytest", "pandas",
     "PySide6.QtNetwork", "PySide6.QtQml", "PySide6.QtQuick", "PySide6.QtSql",
     "PySide6.QtTest", "PySide6.QtXml", "PySide6.QtOpenGL", "PySide6.QtDBus",
@@ -32,7 +34,10 @@ a = Analysis(
 pyz = PYZ(a.pure)
 
 icon = os.path.join(ROOT, "ui", "icon.ico")
-version_kw = dict(console=False, disable_windowed_traceback=False, icon=icon, upx=False)
+# Version resource + no UPX + normal (asInvoker) privileges: the friendliest shape for
+# SmartScreen / antivirus heuristics short of a code-signing certificate.
+version_kw = dict(console=False, disable_windowed_traceback=False, icon=icon, upx=False,
+                  version=os.path.join(ROOT, "version_info.txt"), uac_admin=False)
 
 exe_dir = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SchoolScanner", **version_kw)
 coll = COLLECT(exe_dir, a.binaries, a.datas, strip=False, upx=False, name="SchoolScanner")

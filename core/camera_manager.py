@@ -35,9 +35,11 @@ def open_camera(index: int = 0, resolutions=((1920, 1080), (1280, 720))):
         ok, frame = cap.read()
         if ok and frame is not None:
             cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+            fps = cap.get(cv2.CAP_PROP_FPS)
             name = {cv2.CAP_DSHOW: "DirectShow", cv2.CAP_MSMF: "MediaFoundation"}.get(backend, "default")
-            return cap, f"{frame.shape[1]}×{frame.shape[0]} @ {fps:.0f} fps ({name})"
+            # Many DirectShow drivers report -1 / 0 fps; only show a plausible value.
+            rate = f" @ {fps:.0f} fps" if 1 <= (fps or 0) <= 240 else ""
+            return cap, f"{frame.shape[1]}×{frame.shape[0]}{rate} ({name})"
         cap.release()
     raise CameraError(f"No camera found at index {index}. Plug in a webcam or use Import Photos.")
 
