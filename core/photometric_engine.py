@@ -50,7 +50,7 @@ class EnhanceParams:
     sauvola_window: int = 35        # px @ REF_LONG
     sauvola_k: float = 0.22
     despeckle_area: float = 8.0     # px^2 @ REF_LONG
-    stroke_weight: float = -0.6     # px @ REF_LONG; < 0 thinner strokes, > 0 bolder
+    stroke_weight: float = -1.0     # px @ REF_LONG; < 0 thinner strokes, > 0 bolder
     lines: str = "fade"             # ruled/grid lines: keep | fade | remove
     ai_strength: float = 1.0        # offline AI handwriting enhancer (deblur + thin), 0 = off
     brightness: float = 0.0         # manual override, -100..100
@@ -276,6 +276,26 @@ def suppress_lines(img: np.ndarray, gray_u8: np.ndarray, mode: str):
     return np.clip(out, 0, 255).astype(np.uint8), n
 
 
+def ink_black_point(gray_u8: np.ndarray, target: float = 30.0, max_gain: float = 2.5) -> np.ndarray:
+    """Make writing more visible: bring the darkest ink to a solid near-black level.
+
+    Darkness (255 - value) is scaled so the 5th percentile of ink pixels reaches `target`.
+    The gain fades out for pixels close to paper white (blur halo, paper grain), so letters
+    get darker without getting fatter.
+    """
+    ink = gray_u8 < 200
+    if ink.mean() < 0.002:
+        return gray_u8
+    p = float(np.percentile(gray_u8[ink][::3], 5))
+    if p <= target + 5:
+        return gray_u8
+    k = min(max_gain, (255.0 - target) / max(255.0 - p, 1.0))
+    g = gray_u8.astype(np.float32)
+    w = smoothstep(150.0, 232.0, g)                   # 0 = ink (full gain), 1 = near paper (no gain)
+    gain = k * (1 - w) + w
+    return np.clip(255.0 - (255.0 - g) * gain, 0, 255).astype(np.uint8)
+
+
 def apply_brightness_contrast(img: np.ndarray, brightness: float, contrast: float) -> np.ndarray:
     if abs(brightness) < 0.5 and abs(contrast) < 0.5:
         return img
@@ -322,6 +342,8 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
         L = lab[:, :, 0]
         if use_ai:
             L, debug["ai"] = enhance_ink(L, p.ai_strength)
+        if not proxy:
+            L = ink_black_point(L)
         L = gamma_lut(L, p.gamma)
         L = ink_selective_clahe(L, p.clahe_clip, p.clahe_grid)
         L = unsharp_mask(L, sigma, p.unsharp_amount, p.unsharp_threshold)
@@ -349,6 +371,8 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
             R, debug["ai"] = enhance_ink(R, p.ai_strength)
         elif p.denoise_sigma > 0:
             R = cv2.bilateralFilter(R, 5, p.denoise_sigma, 3)
+        if not proxy:
+            R = ink_black_point(R)
         g = gamma_lut(R, p.gamma)
         g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
         g = unsharp_mask(g, sigma, p.unsharp_amount, p.unsharp_threshold)

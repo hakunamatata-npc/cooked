@@ -32,10 +32,11 @@ PROFILE_LABELS = {
     "original": "Original (Cropped Only)",
 }
 
-# stroke: tenths of a pixel at the reference size (-6 = "slightly thinner" default)
+# stroke: tenths of a pixel at the reference size (-10 = thinner strokes that separate
+# letters merged by blur, tuned on real webcam handwriting; hairlines are protected)
 # lines: keep | fade | remove   fingers: replace hands/fingers with blank paper
 DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100,
-                     "ai": 100, "stroke": -6, "lines": "fade", "fingers": True}
+                     "ai": 100, "stroke": -10, "lines": "fade", "fingers": True}
 
 
 @dataclass

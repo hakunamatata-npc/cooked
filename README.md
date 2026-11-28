@@ -38,7 +38,8 @@ Prefer the **folder version** (`SchoolScanner_portable_win64.zip`). Antivirus he
 3. Press **Space**, or turn on **Auto-capture**, which fires once the checks have been green for 0.6 s. The app captures a burst of 15–20 frames and builds one clean master image from them. Auto-capture won't fire again until the page is changed or moved, so the same page is never captured twice.
 4. Review the page. Drag the divider to compare before and after, pick a preset, or fine-tune:
    - **AI sharpen (deblur + thinner strokes)** runs a small neural network, trained for this app, that removes webcam blur and makes handwriting slightly thinner and crisper. It's fully offline, with no API or internet. 100 is the default; 0 turns it off.
-   - **Stroke weight** makes handwriting thinner or bolder. The default is slightly thinner; faint pencil hairlines are never thinned away.
+   - **Stroke weight** makes handwriting thinner or bolder. The default (−1.0 px) separates letters that blur has run together; faint pencil hairlines are never thinned away.
+   - After the AI, an **ink-darkening** step brings faint ink (blue ballpoint, pencil) to a solid dark tone without making letters fatter.
    - **Ruled / grid lines** can be faded (default), removed or kept. Handwriting that crosses them stays.
    - **Remove fingers / hands** (on by default) replaces fingers holding the page with blank paper.
 
@@ -89,11 +90,20 @@ build_exe.bat
 
 The script creates or reuses `.venv` and installs the pinned `requirements.txt`. It then generates the icon, runs `test_pipeline.py` (48 checks on synthetic pages with known ground truth: fingers, a second sheet nearby, grid copybooks, stroke weight, crop modes, EXIF, the auto-capture gate) and runs PyInstaller with `SchoolScanner.spec`, which builds both outputs from one analysis. Finally it runs `--selftest` inside both compiled executables and checks that each one writes a PDF. It also opens the real window once with `--smoke-gui`, which fails the build if anything is logged as an error, including on close.
 
-The trained model, `models/ink_enhancer.onnx`, is committed, so a normal build doesn't need PyTorch. To retrain it:
+The trained model, `models/ink_enhancer.onnx`, is committed, so a normal build doesn't need PyTorch. It's the v1.2 network, trained on the earlier stroke generator.
+
+`tools/ink_data.py` now generates more realistic training data. It uses 19 open-source handwriting fonts from Google Fonts (SIL OFL, Latin and Cyrillic, fetched by `tools/get_fonts.py`), with crowded letters, bold pens and already-sharp pages mixed in. Two experimental models trained on it were compared with v1.2 on real handwriting:
+- **A 2× super-resolution U-Net:** strokes came out too thin and grey.
+- **A 1× network:** letters were better separated, but strokes were hollow or mottled.
+
+Neither was clearly more readable, so neither was adopted.
+
+To retrain:
 
 ```bat
 pip install -r requirements-train.txt
-python tools\train_ink_net.py --steps 5000
+python tools\get_fonts.py
+python tools\train_ink_net.py --arch net --steps 5000
 ```
 
 Other entry points:

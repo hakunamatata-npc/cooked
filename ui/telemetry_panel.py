@@ -173,8 +173,8 @@ class TelemetryPanel(QScrollArea):
                               f" · stroke {page.overrides.get('stroke', 0) / 10:+.1f}px")
         ai = page.ai_info or {}
         if ai.get("ai") == "ink-net":
-            self.geo.set("ai", f"CNN on {ai['ai_res'][0]}×{ai['ai_res'][1]} px in {ai['ai_ms']:.0f} ms "
-                               f"· strength {page.overrides.get('ai', 100)} %")
+            self.geo.set("ai", f"InkSR {ai.get('ai_scale', 1)}x on {ai['ai_res'][0]}×{ai['ai_res'][1]} px in "
+                               f"{ai['ai_ms']:.0f} ms · strength {page.overrides.get('ai', 100)} %")
         else:
             self.geo.set("ai", str(ai.get("ai", "off")))
         if page.warp_info.get("aspect"):

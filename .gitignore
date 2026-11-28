@@ -2,6 +2,7 @@
 build/
 dist/
 dist_*/
+tools/fonts/
 __pycache__/
 *.pyc
 scanner_error.log
