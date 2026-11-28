@@ -70,7 +70,7 @@ Presets: **Auto-Optimal**, **Magic Color**, **Pencil & Math Safe**, **Crisp B&W*
 build_exe.bat
 ```
 
-The script creates or reuses `.venv` and installs the pinned `requirements.txt`. It then generates the icon, runs `test_pipeline.py` (48 checks on synthetic pages with known ground truth: fingers, a second sheet nearby, grid copybooks, stroke weight, crop modes, EXIF, the auto-capture gate) and runs PyInstaller with `SchoolScanner.spec`, which builds both outputs from one analysis. Finally it runs `--selftest` inside both compiled executables and checks that each one writes a PDF. It also opens the real window once with `--smoke-gui`, which fails the build if anything is logged as an error, including on close.
+The script creates or reuses `.venv` and installs the pinned `requirements.txt`. It then generates the icon, runs `test_pipeline.py` (52 checks on synthetic pages with known ground truth: fingers, a second sheet nearby, grid copybooks, stroke weight, crop modes, EXIF, the auto-capture gate, settings changed mid-render) and `test_ui.py` (20 checks that drive the real window offscreen with a fake camera: batch import order, New student, quick edits before Enter or Save, the unsaved-pages warning, camera errors and a camera driver that never returns), and runs PyInstaller with `SchoolScanner.spec`, which builds both outputs from one analysis. Finally it runs `--selftest` inside both compiled executables and checks that each one writes a PDF. It also opens the real window once with `--smoke-gui`, which fails the build if anything is logged as an error, including on close.
 
 Other entry points:
 
@@ -78,6 +78,7 @@ Other entry points:
 python main.py                       :: run from source
 python main.py --no-camera           :: import-only mode
 python test_pipeline.py --save out   :: tests + intermediate images
+python test_ui.py                    :: offscreen GUI + camera-thread regression tests
 SchoolScanner.exe --selftest DIR     :: headless pipeline check inside the .exe
 SchoolScanner.exe --smoke-gui DIR    :: opens the real window with demo pages, saves a screenshot, exits
 ```
@@ -89,7 +90,7 @@ Errors in the GUI show a friendly dialog. Full tracebacks go to `scanner_error.l
 ```
 main.py                  entry point, excepthook, --selftest / --smoke-gui
 core/resources.py        resource_path() (sys._MEIPASS aware), log/output paths
-core/camera_manager.py   QThread capture, DirectShow/MSMF + MJPG 1080p negotiation, bursts
+core/camera_manager.py   capture thread (a hung driver is abandoned, never crashes the app), DirectShow/MSMF + MJPG 1080p negotiation, bursts
 core/condition_checker.py
 core/burst_fusion.py
 core/document_detector.py  hypothesis-and-verify page detection + inverse projection

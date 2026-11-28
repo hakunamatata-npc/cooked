@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
+import time
+
+_log_lock = threading.Lock()
 
 
 def resource_path(relative_path: str) -> str:
@@ -38,6 +42,21 @@ def error_log_path() -> str:
         return candidate
     except OSError:
         return os.path.join(app_data_dir(), "scanner_error.log")
+
+
+def log_error(text: str, context: str = "") -> str:
+    """Append a timestamped entry to scanner_error.log from any thread; never raises.
+
+    Returns the log path (for messages that tell the user where the details are).
+    """
+    path = ""
+    try:
+        path = error_log_path()
+        with _log_lock, open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"\n--- {time.ctime()}{'  ' + context if context else ''}\n{text}\n")
+    except OSError:
+        pass
+    return path
 
 
 def default_output_dir() -> str:

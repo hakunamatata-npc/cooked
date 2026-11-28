@@ -125,16 +125,19 @@ class TelemetryPanel(QScrollArea):
         m = report.metrics
         f = self.live.set
         f("verdict", f"{report.code}  ({'GREEN' if report.all_ok else report.level})")
-        if "sharpness_floor" in m:
-            f("sharpness", f"{m['sharpness']:.0f}  (floor {m['sharpness_floor']:.0f})")
+        if "sharpness" in m:                         # photometric checks run on every frame
+            f("sharpness", f"{m['sharpness']:.0f}  (floor {m.get('sharpness_floor', 0):.0f})")
             f("luma", f"{m['luma']:.1f}  (min 70)")
             f("glare", f"{m['glare_pct']:.2f} %  (max 5 %)")
             f("shadow", f"{m['shadow_delta']:.0f} levels  ({m['shadow_rel']:.0%} rel)")
+        # Page geometry exists only when a page was found (never with crop mode "Off").
+        if "tilt_deg" in m and "coverage" in m:
             f("tilt", f"{m['tilt_deg']:.1f}°  (max 30°)")
             f("coverage", f"{m['coverage']:.0%}  (min 35 %)" + ("  edge cut" if m.get("touching_border") else ""))
         else:
-            for k in ("sharpness", "luma", "glare", "shadow", "tilt", "coverage"):
-                f(k, "no page")
+            missing = "–  (crop off)" if m.get("page_checks") is False else "no page found"
+            for k in ("tilt", "coverage"):
+                f(k, missing)
         f("motion", f"{m.get('motion', 0):.2f}  (max 4.5)  · page score {m.get('page_score', 0):.2f}")
         f("perf", f"{report.elapsed_ms:.1f} ms  ·  {fps:.0f} fps")
 

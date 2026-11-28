@@ -21,7 +21,7 @@ from core.auto_optimizer import PROFILE_LABELS
 from core.camera_manager import CameraWorker
 from core.condition_checker import AutoCaptureGate
 from core.imgutils import make_thumb
-from core.resources import default_output_dir
+from core.resources import default_output_dir, log_error
 from ui.camera_view import CameraView, bgr_to_qimage
 from ui.crop_editor import CropEditor
 from ui.preview_panel import PreviewPanel
@@ -153,13 +153,26 @@ class MainWindow(QMainWindow):
         self._closing = False
         self._crop_for_new = False
         self.auto_gate = AutoCaptureGate(0.6)
+        # "New student" bumps the session; results of work started before that are dropped.
+        self._session = 0
+        self._import_inflight = False              # one import task at a time keeps page order
+        self._held_pages: list[pipeline.ScanPage] = []   # finished while the user was busy elsewhere
+        self._awaiting_burst = False
+        self._burst_session = 0
+        self._retired_workers: list[CameraWorker] = []   # stopped cameras still inside their driver
+        self._render_target: pipeline.ScanPage | None = None   # page of the pending slider edit
+        self._exporting = False
+        self._export_waiting = False               # Save pressed while an edit was still rendering
+        self._saved_signature: tuple = ()
+        self._saving_signature: tuple | None = None
+        self.last_pdf: str | None = None
 
         self._build_ui()
         self.camera_view.show_outline = self.chk_outline.isChecked()
         self._build_shortcuts()
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
-        self._render_timer.timeout.connect(lambda: self.current and self._kick_render(self.current))
+        self._render_timer.timeout.connect(self._flush_pending_render)
 
         cam = int(self.settings.value("camera_index", 0)) if camera_enabled else NO_CAMERA
         self.cam_combo.setCurrentIndex(self.cam_combo.findData(cam))
@@ -356,12 +369,7 @@ class MainWindow(QMainWindow):
 
     def _on_task_failed(self, tid: int, tb: str):
         _, on_fail = self._callbacks.pop(tid, (None, None))
-        from core.resources import error_log_path
-        try:
-            with open(error_log_path(), "a", encoding="utf-8") as fh:
-                fh.write(f"\n--- {time.ctime()} (background task)\n{tb}")
-        except OSError:
-            pass
+        log_error(tb, "(background task)")
         if on_fail:
             on_fail(tb)
         else:
@@ -379,11 +387,28 @@ class MainWindow(QMainWindow):
             self.worker.set_paused(mode != "camera")
 
     # ------------------------------------------------------------------ camera
+    def _retire_worker(self):
+        """Stop the current camera without ever blocking for long on a stuck driver."""
+        w, self.worker = self.worker, None
+        if w is None:
+            return
+        w.stop()
+        if self._awaiting_burst:                     # its burst will never be delivered now
+            self._awaiting_burst = False
+            self.busy = False
+            self.camera_view.set_burst_progress(None)
+        if not w.wait(3000):
+            # Still inside open()/read() of the driver. Its daemon thread is abandoned; keep a
+            # reference so the QObject is never deleted from that thread when it finally returns.
+            self._retired_workers.append(w)
+        self._retired_workers = [x for x in self._retired_workers if x.isRunning()]
+
+    def _from_current_worker(self) -> bool:
+        """Signals from a camera that was switched away from (and is still winding down) are ignored."""
+        return self.worker is not None and self.sender() is self.worker
+
     def _start_camera(self, index):
-        if self.worker is not None:
-            self.worker.stop()
-            self.worker.wait(3000)
-            self.worker = None
+        self._retire_worker()
         self.camera_ok = False
         if index is None or index == NO_CAMERA:
             self.cam_status.setText("import-only mode")
@@ -404,17 +429,26 @@ class MainWindow(QMainWindow):
         w.start()
 
     def _on_cam_opened(self, info: str):
+        if not self._from_current_worker():
+            return
         self.camera_ok = True
         self.cam_status.setText("● " + info)
 
     def _on_cam_failed(self, msg: str):
+        if not self._from_current_worker():
+            return
         self.camera_ok = False
+        if self._awaiting_burst:                     # the camera died mid-burst: unblock capturing
+            self._awaiting_burst = False
+            self.busy = False
+            self.camera_view.set_burst_progress(None)
         self.cam_status.setText("no camera")
         self.camera_view.set_placeholder(msg + "\n\nYou can still scan with “Import Photos / SD Card”.")
 
     def _on_frame(self, frame, report):
-        if self.worker is not None:
-            self.worker.frame_consumed()
+        if not self._from_current_worker():
+            return
+        self.worker.frame_consumed()
         if self.mode != "camera":
             return
         self.last_report = report
@@ -441,6 +475,8 @@ class MainWindow(QMainWindow):
             self.toast.show_message("No camera available — use Import Photos / SD Card.", kind="error")
             return
         self.busy = True
+        self._awaiting_burst = True
+        self._burst_session = self._session
         self._last_capture = time.perf_counter()
         self.auto_gate.disarm()                      # same page must not be captured twice
         n = self.spin_burst.value()
@@ -449,9 +485,13 @@ class MainWindow(QMainWindow):
         self.worker.request_burst(n)
 
     def _on_burst_progress(self, i: int, n: int):
-        self.camera_view.set_burst_progress(i, n)
+        if self._from_current_worker():
+            self.camera_view.set_burst_progress(i, n)
 
     def _on_burst_done(self, frames, report):
+        if not self._from_current_worker():
+            return
+        self._awaiting_burst = False
         self.camera_view.set_burst_progress(None)
         if not frames:
             self.busy = False
@@ -461,7 +501,9 @@ class MainWindow(QMainWindow):
         hint = None
         if report is not None and report.corners is not None and report.confidence >= 0.12:
             hint = report.corners
-        self.run_task(pipeline.process_burst, frames, 7, hint, self.crop_mode(), on_done=self._on_page_ready,
+        session = self._burst_session
+        self.run_task(pipeline.process_burst, frames, 7, hint, self.crop_mode(),
+                      on_done=lambda page: self._on_page_ready(page, session),
                       on_fail=self._on_capture_failed)
 
     def _on_capture_failed(self, tb: str):
@@ -469,10 +511,29 @@ class MainWindow(QMainWindow):
         self.camera_view.set_overlay(None)
         self.toast.show_message("Could not process that capture: " + tb.strip().splitlines()[-1], kind="error", ms=6000)
 
-    def _on_page_ready(self, page):
+    def _on_page_ready(self, page, session: int):
         self.busy = False
         self.camera_view.set_overlay(None)
-        self._present_new_page(page)
+        if session != self._session:
+            return                                   # captured before "New student": not this student's
+        self._present_or_hold(page)
+
+    def _present_or_hold(self, page):
+        """Show a freshly processed page, or keep it until the user is back on the camera screen
+        (instead of yanking them out of the page they are editing)."""
+        if self.mode == "camera":
+            self._present_new_page(page)
+        else:
+            self._held_pages.append(page)
+
+    def _resume_camera_work(self):
+        """Back on the camera screen: show a page that finished meanwhile, else continue the import."""
+        if self.mode != "camera":
+            return
+        if self._held_pages:
+            self._present_new_page(self._held_pages.pop(0))
+        elif self._importing:
+            self._import_next()
 
     def _present_new_page(self, page):
         """Manual crop mode (or auto mode without a confident page) -> corner editor first."""
@@ -506,6 +567,7 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ review
     def _open_review(self, page, editing: bool):
+        self._flush_pending_render()                 # a slider edit on the previous page still counts
         self.current, self.editing = page, editing
         self.preview.set_mode(editing)
         self.preview.set_controls(page.profile, page.overrides)
@@ -522,6 +584,9 @@ class MainWindow(QMainWindow):
         self.preview.set_busy(p.ui_rendering)
 
     def _kick_render(self, page):
+        if page is self._render_target:              # this render picks up the pending slider edit
+            self._render_timer.stop()
+            self._render_target = None
         if page.ui_rendering:
             page.ui_dirty = True
             return
@@ -532,21 +597,39 @@ class MainWindow(QMainWindow):
         self.run_task(pipeline.render, page, on_done=lambda _r, pg=page: self._on_rendered(pg),
                       on_fail=lambda tb, pg=page: self._on_render_failed(pg, tb))
 
+    def _flush_pending_render(self, keep_unaccepted: bool = True):
+        """Start the debounced re-render of the last slider edit now, for the page it belongs to.
+
+        The page is remembered when the slider moves, so leaving the review screen (Enter, Esc,
+        another page) before the 150 ms debounce fires no longer drops the edit.
+        ``keep_unaccepted=False`` skips the render for a new page that was not accepted (Retake).
+        """
+        self._render_timer.stop()
+        page, self._render_target = self._render_target, None
+        if page is not None and (keep_unaccepted or page in self.pages):
+            self._kick_render(page)
+
     def _on_rendered(self, page):
         page.ui_rendering = False
         if page.ui_dirty:
             self._kick_render(page)
-            return
-        if page is self.current:
-            self._refresh_preview()
-            self.telemetry.show_page(page)
-        if page in self.pages:
-            self._refresh_thumbs()
+        else:
+            if page is self.current:
+                self._refresh_preview()
+                self.telemetry.show_page(page)
+            if page in self.pages:
+                self._refresh_thumbs()
+        self._maybe_resume_export()
 
     def _on_render_failed(self, page, tb):
         page.ui_rendering = False
-        self.preview.set_busy(False)
-        self.toast.show_message("Enhancement failed: " + tb.strip().splitlines()[-1], kind="error", ms=6000)
+        if page.ui_dirty:                            # settings changed while it ran: try those
+            self._kick_render(page)
+        else:
+            if page is self.current:
+                self.preview.set_busy(False)
+            self.toast.show_message("Enhancement failed: " + tb.strip().splitlines()[-1], kind="error", ms=6000)
+        self._maybe_resume_export()
 
     def _on_profile(self, key: str):
         if self.current is not None and key != self.current.profile:
@@ -555,7 +638,10 @@ class MainWindow(QMainWindow):
 
     def _on_overrides(self, ov: dict):
         if self.current is not None:
+            if self._render_target is not None and self._render_target is not self.current:
+                self._flush_pending_render()
             self.current.overrides = dict(ov)
+            self._render_target = self.current
             self._render_timer.start(150)
 
     def _rotate(self):
@@ -607,10 +693,11 @@ class MainWindow(QMainWindow):
         self._back_to_camera()
 
     def _back_to_camera(self):
+        self._flush_pending_render(keep_unaccepted=False)
         self.current, self.editing = None, False
         self._show_stack("camera")
-        if self._importing:                          # continue a paused batch import
-            QTimer.singleShot(0, self._import_next)
+        if self._held_pages or self._importing:      # show a waiting page / continue a paused import
+            QTimer.singleShot(0, self._resume_camera_work)
 
     # ------------------------------------------------------------------ page strip
     def _page_for_item(self, item):
@@ -689,19 +776,29 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ import
     def _import_photos(self):
+        if self.busy and not self._importing:
+            self.toast.show_message("Please wait — the last capture is still being processed.", kind="error")
+            return
         files, _ = QFileDialog.getOpenFileNames(self, "Import photos", self.settings.value("import_dir", ""),
                                                 "Images (*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp)")
         if not files:
             return
         self.settings.setValue("import_dir", os.path.dirname(files[0]))
+        if self._importing:                          # queue behind the running batch, keep the order
+            self._import_queue.extend(files)
+            self._import_total += len(files)
+            self.toast.show_message(f"Added {len(files)} photo(s) to the running import.")
+            return
         self._import_queue = list(files)
         self._import_total = len(files)
         self._importing = True
         self._import_next()
 
     def _import_next(self):
-        if self.mode != "camera":
-            return                                   # waiting for the user's crop/review
+        # Exactly one photo is processed at a time, so pages arrive in the order they were
+        # picked. Re-entry (e.g. "+ Add page" or Esc during an import) must not start another.
+        if self.mode != "camera" or self._import_inflight or self._held_pages:
+            return                                   # resumed by _resume_camera_work / the running task
         if not self._import_queue:
             if self._importing:
                 self._importing = False
@@ -710,11 +807,13 @@ class MainWindow(QMainWindow):
                 self._refresh_thumbs()
                 self.toast.show_message(f"Imported {self._import_total} photo(s). Double-click a page to adjust it.")
             return
+        self._import_inflight = True
         self.busy = True
         path = self._import_queue.pop(0)
         done = self._import_total - len(self._import_queue)
         self.camera_view.set_overlay(f"Importing {done}/{self._import_total}…")
         mode = self.crop_mode()
+        session = self._session
 
         def job(p=path):
             img = pipeline.read_image(p)
@@ -722,19 +821,27 @@ class MainWindow(QMainWindow):
                 raise ValueError(f"Cannot read {os.path.basename(p)}")
             return pipeline.process_image(img, os.path.basename(p), mode)
 
-        def ok(page):
+        def finished():
+            self._import_inflight = False
             self.busy = False
             self.camera_view.set_overlay(None)
+
+        def ok(page):
+            finished()
+            if session != self._session:             # "New student" was pressed meanwhile
+                self._import_next()
+                return
             if page.needs_manual_crop:
-                self._present_new_page(page)         # import resumes after Accept / Retake
+                self._present_or_hold(page)          # import resumes after Accept / Retake
             else:
                 self.pages.append(page)
                 self._refresh_thumbs()
                 self._import_next()
 
         def fail(tb):
-            self.busy = False
-            self.toast.show_message(tb.strip().splitlines()[-1], kind="error")
+            finished()
+            if session == self._session:
+                self.toast.show_message(tb.strip().splitlines()[-1], kind="error")
             self._import_next()
 
         self.run_task(job, on_done=ok, on_fail=fail)
@@ -753,6 +860,8 @@ class MainWindow(QMainWindow):
             self.settings.setValue("out_dir", d)
 
     def _export_pdf(self):
+        if self._exporting or self._export_waiting:
+            return                                   # Ctrl+S pressed again while saving
         if self.mode == "review" and self.current is not None and not self.editing:
             self.pages.append(self.current)
             self._refresh_thumbs()
@@ -760,17 +869,44 @@ class MainWindow(QMainWindow):
         if not self.pages:
             self.toast.show_message("Scan at least one page first (Space).", kind="error")
             return
+        # Every page must show its latest settings: start the debounced slider edit now, re-render
+        # pages whose result is behind their settings, then wait for running renders to finish.
+        self._flush_pending_render()
+        for p in self.pages:
+            if p.is_stale and not p.ui_rendering:
+                self._kick_render(p)
+        if any(p.ui_rendering for p in self.pages):
+            self._export_waiting = True
+            self.btn_save.setEnabled(False)
+            self.toast.show_message("Applying your last change, then saving…", ms=2500)
+            return
+        self._start_export()
+
+    def _maybe_resume_export(self):
+        if self._export_waiting and not any(p.ui_rendering for p in self.pages):
+            self._export_waiting = False
+            self._start_export()
+
+    def _start_export(self):
+        if not self.pages:
+            self.btn_save.setEnabled(True)
+            return
         try:
             os.makedirs(self.out_dir, exist_ok=True)
         except OSError as exc:
+            self.btn_save.setEnabled(True)
             self.toast.show_message(f"Cannot create the output folder: {exc}. Choose another with Folder…",
                                     kind="error", ms=7000)
             return
         path = pdf_exporter.unique_path(os.path.join(self.out_dir, self.lbl_file.text()))
         images = [p.final_image() if p.result is not None else p.source for p in self.pages]
+        signature = self._saving_signature = self._signature()
+        self._exporting = True
         self.btn_save.setEnabled(False)
 
         def done(info):
+            self._exporting, self._saving_signature = False, None
+            self._saved_signature = signature
             self.btn_save.setEnabled(True)
             self.last_pdf = info["path"]
             self.toast.show_message(f"✓ Saved {info['pages']} page(s) → {os.path.basename(info['path'])} "
@@ -778,10 +914,19 @@ class MainWindow(QMainWindow):
                                     lambda: self._open_folder(info["path"]), ms=7000, kind="ok")
 
         def fail(tb):
+            self._exporting, self._saving_signature = False, None
             self.btn_save.setEnabled(True)
             self.toast.show_message("Could not save the PDF: " + tb.strip().splitlines()[-1], kind="error", ms=7000)
 
         self.run_task(pdf_exporter.export_pdf, images, path, on_done=done, on_fail=fail)
+
+    def _signature(self) -> tuple:
+        """What a saved PDF would contain: pages, their order, rotation and settings."""
+        return tuple((p.id, p.rotation, p.settings_key()) for p in self.pages)
+
+    def has_unsaved_pages(self) -> bool:
+        sig = self._signature()
+        return bool(self.pages) and sig != self._saved_signature and sig != self._saving_signature
 
     def _open_folder(self, file_path):
         folder = self.out_dir
@@ -802,6 +947,14 @@ class MainWindow(QMainWindow):
                                      "Save the PDF first if you still need it.")
             if r != QMessageBox.StandardButton.Yes:
                 return
+        # Work still running for the previous student must not land in the next student's PDF.
+        self._session += 1
+        self._import_queue.clear()
+        self._importing = False
+        self._held_pages.clear()
+        if self._export_waiting:
+            self._export_waiting = False
+            self.btn_save.setEnabled(True)
         self.pages.clear()
         self._refresh_thumbs()
         self.ed_student.clear()
@@ -858,13 +1011,21 @@ class MainWindow(QMainWindow):
         self._refresh_thumbs()
 
     def closeEvent(self, e):
+        if self.has_unsaved_pages() and not os.environ.get("SCHOOLSCANNER_NO_DIALOGS"):
+            n = len(self.pages)
+            r = QMessageBox.question(self, "Unsaved pages",
+                                     f"{n} scanned page(s) have not been saved as a PDF.\n"
+                                     "Close anyway and lose them?",
+                                     QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+                                     QMessageBox.StandardButton.Cancel)
+            if r != QMessageBox.StandardButton.Discard:
+                e.ignore()
+                return
         self._closing = True
         try:
             self.dock.visibilityChanged.disconnect(self._on_dock_visibility)
         except (RuntimeError, TypeError):
             pass
-        if self.worker is not None:
-            self.worker.stop()
-            self.worker.wait(3000)
+        self._retire_worker()                        # a stuck driver is abandoned, never awaited forever
         self.pool.waitForDone(5000)
         super().closeEvent(e)

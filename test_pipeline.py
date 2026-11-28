@@ -337,6 +337,58 @@ def test_modes_and_io():
           f"fired={fired} same-page={again} after-change={rearmed}")
 
 
+def test_regressions():
+    print("\n[9] Regressions: render() settings snapshot, B&W + brightness")
+    import threading
+
+    from core import pdf_exporter, pipeline
+    from core.auto_optimizer import apply_overrides
+    page, _ = synthetic.render_page(seed=2)
+    scene, _ = synthetic.make_scene(page, seed=2)
+    p = process_burst(synthetic.make_burst(scene, n=18, seed=2)[0])
+    # Replay the GUI interleaving deterministically: the user clicks Magic Color, then Pencil
+    # while the optimiser search for Magic Color (~150-250 ms) is still running.
+    real_optimize, started, release = pipeline.optimize, threading.Event(), threading.Event()
+
+    def paused_optimize(img, force):
+        started.set()
+        release.wait(30)
+        return real_optimize(img, force)
+
+    pipeline.optimize = paused_optimize
+    try:
+        p.profile = "color"
+        t = threading.Thread(target=pipeline.render, args=(p,))
+        t.start()
+        started.wait(30)
+        p.profile = "pencil"
+        release.set()
+        t.join()
+    finally:
+        pipeline.optimize = real_optimize
+    cache = {k: v.profile for k, v in p._decisions.items()}
+    pipeline.render(p)                                     # the UI re-renders (page was marked dirty)
+    check("preset changed mid-optimisation: cache not mixed up",
+          all(k in ("auto", v) for k, v in cache.items()) and p.decision.profile == "pencil" and p.result.ndim == 2,
+          f"cache {cache}, Pencil selected -> rendered {p.decision.profile}")
+    fresh = not p.is_stale
+    p.overrides = {**p.overrides, "stroke": 5}
+    stale = p.is_stale
+    pipeline.render(p)
+    check("result records the settings it was rendered from", fresh and stale and not p.is_stale,
+          f"fresh={fresh} after-edit-stale={stale} after-render-stale={p.is_stale}")
+
+    lit = synthetic.apply_lighting(synthetic.render_page(seed=3)[0], seed=3)
+    base = optimize(lit, "bw").params
+    outs = {b: enhance(lit, apply_overrides(base, {"brightness": b}))[0] for b in (-20, 0, 20)}
+    binary = all(set(np.unique(o).tolist()) <= {0, 255} for o in outs.values())
+    png = all(pdf_exporter._encode(o, 82)[:4] == b"\x89PNG" for o in outs.values())
+    check("B&W + brightness stays pure black/white (1-bit PNG in the PDF)", binary and png,
+          f"levels {sorted({int(v) for o in outs.values() for v in np.unique(o)})}")
+    ink = {b: int((o == 0).sum()) for b, o in outs.items()}
+    check("brightness still works on B&W (brighter -> less ink)", ink[-20] > ink[0] > ink[20], f"ink px {ink}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", help="folder for intermediate images and the PDF")
@@ -352,6 +404,7 @@ def main():
     test_fingers_and_detection(args.save)
     test_copybook_and_strokes(args.save)
     test_modes_and_io()
+    test_regressions()
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
     return 1 if failed else 0

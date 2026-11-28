@@ -341,6 +341,10 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
         g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
         g = unsharp_mask(g, sigma, p.unsharp_amount, p.unsharp_threshold)
         if p.profile == "bw":
+            # Brightness/contrast act on the grey image *before* thresholding: afterwards they
+            # would turn black ink grey, the page would no longer be pure black/white, and the
+            # PDF would store it as a large lossy JPEG instead of a tiny lossless 1-bit image.
+            g = apply_brightness_contrast(g, p.brightness, p.contrast)
             win = odd(p.sauvola_window * f, 11)
             if proxy:
                 out = sauvola_threshold(g, win, p.sauvola_k)
@@ -352,5 +356,6 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
         debug["illumination"] = field
         debug["reflectance"] = R
 
-    out = apply_brightness_contrast(out, p.brightness, p.contrast)
+    if p.profile != "bw":                         # bw applied it before binarising (above)
+        out = apply_brightness_contrast(out, p.brightness, p.contrast)
     return out, debug

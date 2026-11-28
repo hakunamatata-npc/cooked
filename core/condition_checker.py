@@ -115,7 +115,7 @@ class ConditionChecker:
         motion = float(cv2.absdiff(tiny, self.prev_tiny).mean()) if self.prev_tiny is not None \
             and self.prev_tiny.shape == tiny.shape else 0.0
         self.prev_tiny = tiny
-        m: dict = {"motion": round(motion, 2)}
+        m: dict = {"motion": round(motion, 2), "page_checks": self.page_checks}
 
         quad = None
         if self.page_checks:

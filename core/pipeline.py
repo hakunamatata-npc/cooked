@@ -24,6 +24,11 @@ AUTO_CONFIDENT = 0.25          # detector score above which Auto crops without a
 _ids = itertools.count(1)
 
 
+def settings_key(profile: str, overrides: dict, crop_mode: str, quad: np.ndarray) -> tuple:
+    """Everything the user can change that affects the rendered result (rotation is applied later)."""
+    return (profile, tuple(sorted(overrides.items())), crop_mode, np.asarray(quad, np.float32).tobytes())
+
+
 class ScanPage:
     """One scanned page plus everything needed to re-render it non-destructively."""
 
@@ -55,6 +60,7 @@ class ScanPage:
         self.decision: Decision | None = None
         self.lines_found = 0
         self.timings: dict = {}
+        self.render_key: tuple | None = None      # settings_key() the current result was rendered with
         self._warp_key = None
         self._clean_key = None
         self._decisions: dict[str, Decision] = {}
@@ -70,6 +76,14 @@ class ScanPage:
     def needs_manual_crop(self) -> bool:
         """Manual mode always asks; Auto asks only when the page was not found confidently."""
         return self.crop_mode == "manual" or (self.crop_mode == "auto" and not self.confident)
+
+    def settings_key(self) -> tuple:
+        return settings_key(self.profile, self.overrides, self.crop_mode, self.quad)
+
+    @property
+    def is_stale(self) -> bool:
+        """True when the result does not reflect the page's current settings (yet)."""
+        return self.result is None or self.render_key != self.settings_key()
 
     def set_quad(self, quad: np.ndarray):
         self.quad = order_corners(quad)
@@ -107,9 +121,9 @@ def estimate_skew_deg(gray: np.ndarray, max_deg: float = 6.0) -> float:
     return best if abs(best) >= 0.3 else 0.0
 
 
-def _geometry(page: ScanPage):
-    if page.crop_mode == "off":
-        img, info = resize_full_frame(page.source)
+def _geometry(source: np.ndarray, crop_mode: str, quad: np.ndarray):
+    if crop_mode == "off":
+        img, info = resize_full_frame(source)
         ang = estimate_skew_deg(to_gray(img))
         if ang:
             h, w = img.shape[:2]
@@ -117,24 +131,34 @@ def _geometry(page: ScanPage):
             img = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
         info["deskew_deg"] = round(ang, 2)
         return img, info
-    return warp_document(page.source, page.quad)
+    return warp_document(source, quad)
 
 
 def render(page: ScanPage) -> ScanPage:
     """(Re)compute geometry, finger removal and the enhanced result. Worker-thread safe
-    as long as the UI does not start two renders of the same page at once."""
+    as long as the UI does not start two renders of the same page at once.
+
+    The user-editable settings are read exactly once, up front: the GUI thread may change
+    them while this runs (e.g. a second preset click during the optimiser search), and
+    re-reading them later would mix two settings - such as caching one preset's decision
+    under another preset's name. ``render_key`` records what the result was made from, so
+    the UI can tell when a re-render is still needed.
+    """
+    profile = page.profile
+    overrides = dict(page.overrides)
+    crop_mode, quad = page.crop_mode, page.quad
     t = {}
-    key = (page.crop_mode, page.quad.tobytes())
+    key = (crop_mode, quad.tobytes())
     if page.warped is None or key != page._warp_key:
         t0 = time.perf_counter()
         detect = page.warp_info.get("detect")
-        page.warped, page.warp_info = _geometry(page)
+        page.warped, page.warp_info = _geometry(page.source, crop_mode, quad)
         if detect is not None:
             page.warp_info["detect"] = detect
         page._warp_key = key
         page.cleaned = None
         t["warp_ms"] = (time.perf_counter() - t0) * 1000.0
-    fingers = bool(page.overrides.get("fingers", True))
+    fingers = bool(overrides.get("fingers", True))
     if page.cleaned is None or page._clean_key != fingers:
         t0 = time.perf_counter()
         if fingers:
@@ -147,16 +171,17 @@ def render(page: ScanPage) -> ScanPage:
         page._decisions.clear()
         t["fingers_ms"] = (time.perf_counter() - t0) * 1000.0
     t0 = time.perf_counter()
-    dec = page._decisions.get(page.profile)
+    dec = page._decisions.get(profile)
     if dec is None:
-        dec = optimize(page.cleaned, None if page.profile == "auto" else page.profile)
-        page._decisions[page.profile] = dec
+        dec = optimize(page.cleaned, None if profile == "auto" else profile)
+        page._decisions[profile] = dec
         t["optimize_ms"] = (time.perf_counter() - t0) * 1000.0
     t0 = time.perf_counter()
-    params = apply_overrides(dec.params, page.overrides)
+    params = apply_overrides(dec.params, overrides)
     out, dbg = enhance(page.cleaned, params)
     t["enhance_ms"] = (time.perf_counter() - t0) * 1000.0
     page.result, page.decision, page.illumination = out, dec, dbg.get("illumination")
+    page.render_key = settings_key(profile, overrides, crop_mode, quad)
     page.lines_found = int(dbg.get("lines", 0))
     page.timings.update({k: round(v, 1) for k, v in t.items()})
     return page
@@ -226,4 +251,4 @@ def read_image(path: str) -> np.ndarray | None:
 
 
 __all__ = ["CROP_MODES", "ScanPage", "render", "process_burst", "process_image", "read_image",
-           "estimate_skew_deg"]
+           "estimate_skew_deg", "settings_key"]
