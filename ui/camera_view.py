@@ -37,6 +37,8 @@ class CameraView(QWidget):
         self._overlay_text: str | None = None
         self._placeholder: str | None = "Starting camera…"
         self._auto_progress = 0.0
+        self.show_outline = True
+        self.min_confidence = 0.12
 
     # ------------------------------------------------------------------ state
     def set_frame(self, frame: np.ndarray, report):
@@ -88,7 +90,9 @@ class CameraView(QWidget):
         rep = self._report
         color = LEVEL_COLORS.get(getattr(rep, "level", "error"), LEVEL_COLORS["error"])
 
-        if rep is not None and rep.corners is not None:
+        # The outline is only drawn when the user wants it and the detector is confident.
+        if (self.show_outline and rep is not None and rep.corners is not None
+                and getattr(rep, "confidence", 1.0) >= self.min_confidence):
             fw, fh = rep.frame_size
             sx, sy = target.width() / fw, target.height() / fh
             poly = QPolygonF([QPointF(target.x() + x * sx, target.y() + y * sy) for x, y in rep.corners])

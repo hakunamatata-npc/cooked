@@ -219,6 +219,124 @@ def test_import_and_pdf(burst_page, flat_outputs, save_dir):
           f"{info['bytes'] / 1024:.0f} KB in {info['elapsed_ms']:.0f} ms -> {info['path']}")
 
 
+def _noisy(scene, seed=0, sigma=4.0):
+    rng = np.random.default_rng(seed)
+    return np.clip(scene + rng.normal(0, sigma, scene.shape), 0, 255).astype(np.uint8)
+
+
+def test_fingers_and_detection(save_dir):
+    print("\n[6] Fingers on the page edge, distractor sheet, finger removal")
+    from core.document_detector import find_document_quad, warp_document
+    page, _ = synthetic.render_page(seed=21)
+    scene, quad = synthetic.make_scene(page, seed=21, shadow=False, gradient=0.2)
+    held, fmask = synthetic.add_fingers(scene, quad, seed=21)
+    img = _noisy(held, 21)
+    diag = math.hypot(*img.shape[:2])
+    q, info = find_document_quad(img)
+    err = float(np.linalg.norm(q - quad, axis=1).mean()) if q is not None else 1e9
+    check("page found despite fingers on two edges", q is not None and err < 0.012 * diag,
+          f"corner error {err:.1f}px via {info.get('method')} score {info.get('score')}")
+    dis = synthetic.add_distractor_sheet(scene, seed=22)
+    q2, info2 = find_document_quad(_noisy(dis, 22))
+    err2 = float(np.linalg.norm(q2 - quad, axis=1).mean()) if q2 is not None else 1e9
+    check("picks the page, not a second sheet next to it", q2 is not None and err2 < 0.012 * diag,
+          f"corner error {err2:.1f}px via {info2.get('method')}")
+    p = process_image(img, "held")
+    # map the ground-truth finger mask into the rectified page
+    fm, _ = warp_document(np.dstack([fmask.astype(np.uint8) * 255] * 3), p.quad)
+    fm = cv2.erode((fm[:, :, 0] > 127).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    fm = cv2.resize(fm.astype(np.uint8), (p.result.shape[1], p.result.shape[0]), interpolation=cv2.INTER_NEAREST) > 0
+    res = p.result if p.result.ndim == 2 else cv2.cvtColor(p.result, cv2.COLOR_BGR2GRAY)
+    det = p.hand_mask is not None and p.hand_mask.any()
+    white = float((res[fm] > 200).mean()) if fm.any() else 0.0
+    check("fingers detected in the rectified page", det, f"{p.hand_info}")
+    check("fingers replaced by blank paper", white > 0.9, f"{white:.0%} of finger pixels now paper-white")
+    p.overrides["fingers"] = False
+    from core.pipeline import render
+    render(p)
+    res2 = p.result if p.result.ndim == 2 else cv2.cvtColor(p.result, cv2.COLOR_BGR2GRAY)
+    check("toggle off keeps the fingers (user choice)", float((res2[fm] > 200).mean()) < white,
+          f"{(res2[fm] > 200).mean():.0%} white with removal off")
+    if save_dir:
+        cv2.imwrite(os.path.join(save_dir, "fingers_input.jpg"), img)
+        cv2.imwrite(os.path.join(save_dir, "fingers_result.png"), res)
+
+
+def test_copybook_and_strokes(save_dir):
+    print("\n[7] Copybook grid lines, stroke weight")
+    from core.photometric_engine import EnhanceParams, enhance
+    page, m = synthetic.render_copybook_page(seed=31)
+    lit = synthetic.apply_lighting(page, seed=31)
+    d = optimize(lit, "bw")
+    keep, _ = enhance(lit, d.params.copy(lines="keep", stroke_weight=0.0))
+    rem, dbg = enhance(lit, d.params.copy(lines="remove", stroke_weight=0.0))
+    grid_only = m["grid"] & ~cv2.dilate((m["ink"] | m["pencil"] | m["margin"]).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    ink_core = cv2.erode(m["ink"].astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    check("grid lines visible with 'keep'", float((keep[grid_only] == 0).mean()) > 0.3,
+          f"{(keep[grid_only] == 0).mean():.0%} grid pixels black")
+    check("grid lines removed with 'remove'", float((rem[grid_only] == 255).mean()) > 0.97,
+          f"{(rem[grid_only] == 255).mean():.1%} grid pixels white, {dbg.get('lines')} lines found")
+    check("handwriting crossing the grid survives", float((rem[ink_core] == 0).mean()) > 0.9,
+          f"ink recall {(rem[ink_core] == 0).mean():.1%}")
+    thin, _ = enhance(lit, d.params.copy(lines="remove", stroke_weight=-1.0))
+    n0, n1 = int((rem == 0).sum()), int((thin == 0).sum())
+    check("thinner stroke setting reduces stroke width", n1 < 0.92 * n0, f"ink pixels {n0} -> {n1} ({n1 / n0:.0%})")
+    pen_core = m["pencil"]
+    check("thin pencil survives thinning", float((cv2.erode(thin, np.ones((5, 5), np.uint8))[pen_core] == 0).mean()) > 0.6,
+          f"pencil recall {(cv2.erode(thin, np.ones((5, 5), np.uint8))[pen_core] == 0).mean():.0%}")
+    dc = optimize(lit)
+    check("copybook classified sensibly", dc.profile in ("color", "pencil", "bw"), f"{dc.profile}: {dc.reason}")
+    if save_dir:
+        cv2.imwrite(os.path.join(save_dir, "copybook_input.jpg"), lit)
+        cv2.imwrite(os.path.join(save_dir, "copybook_keep.png"), keep)
+        cv2.imwrite(os.path.join(save_dir, "copybook_remove_thin.png"), thin)
+
+
+def test_modes_and_io():
+    print("\n[8] Crop modes, deskew, EXIF orientation, auto-capture gate")
+    from core.condition_checker import AutoCaptureGate, CheckReport
+    from core.pipeline import estimate_skew_deg, read_image
+    page, _ = synthetic.render_page(seed=41)
+    scene, _ = synthetic.make_scene(page, seed=41, shadow=False)
+    img = _noisy(scene, 41)
+    off = process_image(img, "off", crop_mode="off")
+    r = off.result.shape[1] / off.result.shape[0]
+    check("crop 'off' keeps the whole frame", abs(r - img.shape[1] / img.shape[0]) < 0.01 and not off.needs_manual_crop,
+          f"{off.result.shape[1]}x{off.result.shape[0]}")
+    man = process_image(img, "manual", crop_mode="manual")
+    check("crop 'manual' asks for corners (with auto suggestion)", man.needs_manual_crop and man.detected,
+          f"suggestion via {man.detect_info.get('method')}")
+    auto = process_image(img, "auto", crop_mode="auto")
+    check("crop 'auto' crops without asking", auto.detected and not auto.needs_manual_crop, "")
+    flat = cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)
+    M = cv2.getRotationMatrix2D((flat.shape[1] / 2, flat.shape[0] / 2), 3.0, 1.0)
+    rot = cv2.warpAffine(flat, M, (flat.shape[1], flat.shape[0]), borderValue=240)
+    ang = estimate_skew_deg(rot)
+    check("deskew finds the text-line angle", abs(abs(ang) - 3.0) < 0.6, f"estimated {ang:.1f} deg (true 3.0)")
+    from PIL import Image
+    tmp = os.path.join(tempfile.mkdtemp(prefix="ss_exif_"), "sideways.jpg")
+    pil = Image.fromarray(cv2.cvtColor(cv2.resize(page, (400, 566)), cv2.COLOR_BGR2RGB))
+    exif = pil.getexif()
+    exif[0x0112] = 6                                           # "rotate 90 CW to display"
+    pil.save(tmp, exif=exif)
+    loaded = read_image(tmp)
+    check("EXIF orientation honoured on import", loaded is not None and loaded.shape[:2] == (400, 566),
+          f"loaded {None if loaded is None else loaded.shape[:2]} (stored 566x400)")
+    gate = AutoCaptureGate(0.6)
+
+    def rep(code, ready_for=0.0, motion=0.0):
+        return CheckReport(code, "", "ok", None, (1, 1), {"motion": motion}, code == "ready", ready_for)
+
+    fired = gate.update(rep("ready", 0.7))
+    gate.disarm()
+    again = gate.update(rep("ready", 3.0))
+    for _ in range(3):
+        gate.update(rep("no_page"))
+    rearmed = gate.update(rep("ready", 0.7))
+    check("auto-capture does not re-fire on the same page", fired and not again and rearmed,
+          f"fired={fired} same-page={again} after-change={rearmed}")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--save", help="folder for intermediate images and the PDF")
@@ -231,6 +349,9 @@ def main():
     pencil, bw, col = test_photometric(args.save)
     test_optimizer()
     test_import_and_pdf(burst_page, [pencil, bw, col], args.save)
+    test_fingers_and_detection(args.save)
+    test_copybook_and_strokes(args.save)
+    test_modes_and_io()
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
     return 1 if failed else 0

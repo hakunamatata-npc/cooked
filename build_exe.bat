@@ -46,6 +46,9 @@ if not exist "%VERIFY%\onedir\selftest_scan.pdf" goto :fail_verify
 start "" /wait "%VERIFY%\SchoolScanner_Standalone.exe" --selftest "%VERIFY%\onefile"
 if errorlevel 1 goto :fail_verify
 if not exist "%VERIFY%\onefile\selftest_scan.pdf" goto :fail_verify
+rem Real window: demo pages, screenshot, clean close (fails if anything is logged as an error)
+start "" /wait "%VERIFY%\SchoolScanner_Standalone.exe" --smoke-gui "%VERIFY%\gui"
+if errorlevel 1 goto :fail_verify
 
 echo.
 echo BUILD OK

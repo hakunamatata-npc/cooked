@@ -83,7 +83,7 @@ def _align(ref_g, kp_r, des_r, img_g, orb, use_ecc: bool):
 
 def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float = 0.55,
                align_scale: float = 0.35, ghost_threshold: float = 40.0,
-               time_budget_s: float = 0.9) -> FusionResult:
+               time_budget_s: float = 0.7) -> FusionResult:
     t0 = time.perf_counter()
     frames = [f for f in frames if f is not None]
     if not frames:
@@ -115,6 +115,15 @@ def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float
     acc = ref.astype(np.float32)
     wsum = np.ones((Hh, Ww), np.float32)
     ones = np.full((Hh, Ww), 255, np.uint8)
+    # Edge-aware ghost threshold: on flat paper a large difference means a moving object
+    # (reject); across a pen stroke a sub-pixel residual misalignment produces a large
+    # difference too, so the tolerance grows with the local edge contrast. Stroke
+    # boundaries are therefore averaged over all aligned frames ("average coordinates"
+    # of the handwriting) instead of being copied from the single reference frame.
+    grad = cv2.morphologyEx(to_gray(ref), cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8))
+    thr_map = cv2.add(cv2.convertScaleAbs(grad, alpha=0.9), np.full((Hh, Ww), int(ghost_threshold), np.uint8))
+    edge_px = grad > 40
+    edge_avg = []
     methods, fused = [], 1
     for i in kept[1:]:
         use_ecc = (time.perf_counter() - t0) < time_budget_s
@@ -128,7 +137,9 @@ def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float
         valid = cv2.warpPerspective(ones, H, (Ww, Hh), flags=cv2.INTER_NEAREST, borderValue=0)
         b, g, r = cv2.split(cv2.absdiff(warped, ref))
         dmax = cv2.max(cv2.max(b, g), r)
-        mask = cv2.bitwise_and(cv2.compare(dmax, ghost_threshold, cv2.CMP_LT), valid)   # 255 = use pixel
+        mask = cv2.bitwise_and(cv2.compare(dmax, thr_map, cv2.CMP_LT), valid)   # 255 = use pixel
+        if edge_px.any():
+            edge_avg.append(float((mask[edge_px] > 0).mean()))
         w = float(sharp[i] / sharp[ref_idx])                                            # sharpness weight
         warped = cv2.bitwise_and(warped, warped, mask=mask)
         cv2.scaleAdd(warped.astype(np.float32), w, acc, dst=acc)
@@ -156,6 +167,7 @@ def fuse_burst(frames: list[np.ndarray], keep: int = 7, min_rel_sharpness: float
         "snr_gain_db": round(20.0 * math.log10(max(noise_ref, 1e-6) / max(noise_fused, 1e-6)), 2),
         "snr_theory_db": round(10.0 * math.log10(fused), 2),
         "align_methods": methods,
+        "stroke_edges_averaged_pct": round(100.0 * float(np.mean(edge_avg)), 1) if edge_avg else 0.0,
         "resolution": [int(Ww), int(Hh)],
         "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
     }

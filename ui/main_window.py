@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication
 from core import pdf_exporter, pipeline
 from core.auto_optimizer import PROFILE_LABELS
 from core.camera_manager import CameraWorker
+from core.condition_checker import AutoCaptureGate
 from core.imgutils import make_thumb
 from core.resources import default_output_dir
 from ui.camera_view import CameraView, bgr_to_qimage
@@ -108,7 +109,7 @@ class Toast(QFrame):
 
     def reposition(self):
         p = self.parentWidget()
-        w = min(640, p.width() - 40)
+        w = max(240, min(640, p.width() - 40))
         self.setFixedWidth(w)
         self.adjustSize()
         self.move((p.width() - w) // 2, p.height() - self.height() - 190)
@@ -148,8 +149,13 @@ class MainWindow(QMainWindow):
         self._live_t = 0.0
         self._import_queue: list[str] = []
         self._import_total = 0
+        self._importing = False
+        self._closing = False
+        self._crop_for_new = False
+        self.auto_gate = AutoCaptureGate(0.6)
 
         self._build_ui()
+        self.camera_view.show_outline = self.chk_outline.isChecked()
         self._build_shortcuts()
         self._render_timer = QTimer(self)
         self._render_timer.setSingleShot(True)
@@ -202,6 +208,23 @@ class MainWindow(QMainWindow):
         self.btn_import = QPushButton("\U0001F4C2  Import Photos / SD Card")
         self.btn_import.clicked.connect(self._import_photos)
         ctl.addWidget(self.btn_import)
+        ctl.addSpacing(12)
+        ctl.addWidget(QLabel("Crop"))
+        self.crop_combo = QComboBox()
+        self.crop_combo.addItem("Auto (ask only if unsure)", "auto")
+        self.crop_combo.addItem("Manual (adjust corners every page)", "manual")
+        self.crop_combo.addItem("Off (keep whole picture)", "off")
+        self.crop_combo.setToolTip("Auto: detect the page and crop it; if the page is not found you are asked.\n"
+                                   "Manual: always show the corner editor (with a suggestion).\n"
+                                   "Off: no cropping - the whole camera picture is enhanced and straightened.")
+        saved = self.settings.value("crop_mode", "auto")
+        self.crop_combo.setCurrentIndex(max(0, self.crop_combo.findData(saved)))
+        self.crop_combo.currentIndexChanged.connect(self._on_crop_mode)
+        ctl.addWidget(self.crop_combo)
+        self.chk_outline = QCheckBox("Show page outline")
+        self.chk_outline.setChecked(self.settings.value("show_outline", "true") == "true")
+        self.chk_outline.toggled.connect(self._on_outline)
+        ctl.addWidget(self.chk_outline)
         ctl.addStretch(1)
         self.chk_auto = QCheckBox("Auto-capture when green")
         self.chk_auto.setChecked(self.settings.value("auto_capture", "false") == "true")
@@ -233,7 +256,7 @@ class MainWindow(QMainWindow):
 
         self.crop = CropEditor()
         self.crop.applied.connect(self._apply_crop)
-        self.crop.cancelled.connect(lambda: self._show_stack("review"))
+        self.crop.cancelled.connect(self._cancel_crop)
         self.stack.addWidget(self.crop)
         root.addWidget(self.stack, 1)
 
@@ -300,7 +323,7 @@ class MainWindow(QMainWindow):
         self.dock.setAllowedAreas(Qt.DockWidgetArea.RightDockWidgetArea | Qt.DockWidgetArea.LeftDockWidgetArea)
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock)
         self.dock.hide()
-        self.dock.visibilityChanged.connect(lambda v: self.btn_telemetry.setChecked(v))
+        self.dock.visibilityChanged.connect(self._on_dock_visibility)
 
         self.toast = Toast(central)
 
@@ -371,6 +394,7 @@ class MainWindow(QMainWindow):
         self.cam_status.setText("opening…")
         self.camera_view.set_placeholder(f"Opening camera {index}…")
         w = CameraWorker(index)
+        w.set_page_checks(self.crop_mode() != "off")
         w.opened.connect(self._on_cam_opened)
         w.failed.connect(self._on_cam_failed)
         w.frame_ready.connect(self._on_frame)
@@ -400,11 +424,11 @@ class MainWindow(QMainWindow):
             self._fps = self._fps_n / (now - self._fps_t)
             self._fps_t, self._fps_n = now, 0
         auto = self.chk_auto.isChecked() and not self.busy
-        progress = min(1.0, report.ready_for / 0.6) if (auto and report.all_ok) else 0.0
-        self.camera_view.set_auto_progress(progress)
+        fire = self.auto_gate.update(report)        # also re-arms once the page is changed
+        self.camera_view.set_auto_progress(self.auto_gate.progress(report) if auto else 0.0)
         if not self.busy:
             self.camera_view.set_frame(frame, report)
-        if auto and report.all_ok and report.ready_for >= 0.6 and now - self._last_capture > 2.5:
+        if auto and fire and now - self._last_capture > 1.5:
             self._capture()
         if self.dock.isVisible() and now - self._live_t > 0.2:
             self._live_t = now
@@ -418,6 +442,7 @@ class MainWindow(QMainWindow):
             return
         self.busy = True
         self._last_capture = time.perf_counter()
+        self.auto_gate.disarm()                      # same page must not be captured twice
         n = self.spin_burst.value()
         self.camera_view.set_auto_progress(0)
         self.camera_view.set_burst_progress(0, n)
@@ -433,8 +458,10 @@ class MainWindow(QMainWindow):
             self.toast.show_message("The camera did not return any frames. Try again.", kind="error")
             return
         self.camera_view.set_overlay("Fusing burst · removing shadows…")
-        hint = report.corners if report is not None else None
-        self.run_task(pipeline.process_burst, frames, 7, hint, on_done=self._on_page_ready,
+        hint = None
+        if report is not None and report.corners is not None and report.confidence >= 0.12:
+            hint = report.corners
+        self.run_task(pipeline.process_burst, frames, 7, hint, self.crop_mode(), on_done=self._on_page_ready,
                       on_fail=self._on_capture_failed)
 
     def _on_capture_failed(self, tb: str):
@@ -445,7 +472,37 @@ class MainWindow(QMainWindow):
     def _on_page_ready(self, page):
         self.busy = False
         self.camera_view.set_overlay(None)
-        self._open_review(page, editing=False)
+        self._present_new_page(page)
+
+    def _present_new_page(self, page):
+        """Manual crop mode (or auto mode without a confident page) -> corner editor first."""
+        if page.needs_manual_crop:
+            self.current, self.editing = page, False
+            self._crop_for_new = True
+            self.crop.open(page.source, page.quad if page.detected else None)
+            self._show_stack("crop")
+            if page.crop_mode == "auto":
+                self.toast.show_message("Page edges not found - drag the corners onto the paper, then Enter.",
+                                        ms=4500)
+        else:
+            self._open_review(page, editing=False)
+
+    # ------------------------------------------------------------------ crop mode / outline
+    def crop_mode(self) -> str:
+        return self.crop_combo.currentData() or "auto"
+
+    def _on_crop_mode(self, _i):
+        mode = self.crop_mode()
+        self.settings.setValue("crop_mode", mode)
+        if self.worker is not None:
+            self.worker.set_page_checks(mode != "off")
+        self.camera_view.show_outline = self.chk_outline.isChecked() and mode != "off"
+        self.chk_outline.setEnabled(mode != "off")
+
+    def _on_outline(self, on: bool):
+        self.settings.setValue("show_outline", "true" if on else "false")
+        self.camera_view.show_outline = on and self.crop_mode() != "off"
+        self.camera_view.update()
 
     # ------------------------------------------------------------------ review
     def _open_review(self, page, editing: bool):
@@ -510,6 +567,7 @@ class MainWindow(QMainWindow):
 
     def _open_crop(self):
         if self.current is not None:
+            self._crop_for_new = False
             self.crop.open(self.current.source, self.current.quad)
             self._show_stack("crop")
 
@@ -518,8 +576,22 @@ class MainWindow(QMainWindow):
             return
         self.current.set_quad(quad)
         self.current.detected = True
-        self._show_stack("review")
+        new = getattr(self, "_crop_for_new", False)
+        self._crop_for_new = False
+        if new:
+            self._open_review(self.current, editing=False)
+        else:
+            self._show_stack("review")
         self._kick_render(self.current)
+
+    def _cancel_crop(self):
+        """Cancel in the corner editor keeps the current (suggested) corners."""
+        new = getattr(self, "_crop_for_new", False)
+        self._crop_for_new = False
+        if new and self.current is not None:
+            self._open_review(self.current, editing=False)
+        else:
+            self._show_stack("review")
 
     def _accept(self):
         p = self.current
@@ -537,6 +609,8 @@ class MainWindow(QMainWindow):
     def _back_to_camera(self):
         self.current, self.editing = None, False
         self._show_stack("camera")
+        if self._importing:                          # continue a paused batch import
+            QTimer.singleShot(0, self._import_next)
 
     # ------------------------------------------------------------------ page strip
     def _page_for_item(self, item):
@@ -622,32 +696,44 @@ class MainWindow(QMainWindow):
         self.settings.setValue("import_dir", os.path.dirname(files[0]))
         self._import_queue = list(files)
         self._import_total = len(files)
+        self._importing = True
         self._import_next()
 
     def _import_next(self):
+        if self.mode != "camera":
+            return                                   # waiting for the user's crop/review
         if not self._import_queue:
-            self.busy = False
-            self.camera_view.set_overlay(None)
-            self._refresh_thumbs()
-            self.toast.show_message(f"Imported {self._import_total} photo(s). Double-click a page to adjust it.")
+            if self._importing:
+                self._importing = False
+                self.busy = False
+                self.camera_view.set_overlay(None)
+                self._refresh_thumbs()
+                self.toast.show_message(f"Imported {self._import_total} photo(s). Double-click a page to adjust it.")
             return
         self.busy = True
         path = self._import_queue.pop(0)
         done = self._import_total - len(self._import_queue)
         self.camera_view.set_overlay(f"Importing {done}/{self._import_total}…")
+        mode = self.crop_mode()
 
         def job(p=path):
             img = pipeline.read_image(p)
             if img is None:
                 raise ValueError(f"Cannot read {os.path.basename(p)}")
-            return pipeline.process_image(img, os.path.basename(p))
+            return pipeline.process_image(img, os.path.basename(p), mode)
 
         def ok(page):
-            self.pages.append(page)
-            self._refresh_thumbs()
-            self._import_next()
+            self.busy = False
+            self.camera_view.set_overlay(None)
+            if page.needs_manual_crop:
+                self._present_new_page(page)         # import resumes after Accept / Retake
+            else:
+                self.pages.append(page)
+                self._refresh_thumbs()
+                self._import_next()
 
         def fail(tb):
+            self.busy = False
             self.toast.show_message(tb.strip().splitlines()[-1], kind="error")
             self._import_next()
 
@@ -674,9 +760,14 @@ class MainWindow(QMainWindow):
         if not self.pages:
             self.toast.show_message("Scan at least one page first (Space).", kind="error")
             return
-        os.makedirs(self.out_dir, exist_ok=True)
+        try:
+            os.makedirs(self.out_dir, exist_ok=True)
+        except OSError as exc:
+            self.toast.show_message(f"Cannot create the output folder: {exc}. Choose another with Folder…",
+                                    kind="error", ms=7000)
+            return
         path = pdf_exporter.unique_path(os.path.join(self.out_dir, self.lbl_file.text()))
-        images = [p.final_image() for p in self.pages]
+        images = [p.final_image() if p.result is not None else p.source for p in self.pages]
         self.btn_save.setEnabled(False)
 
         def done(info):
@@ -740,9 +831,18 @@ class MainWindow(QMainWindow):
 
     def _shortcut_escape(self):
         if self.mode == "crop":
-            self._show_stack("review")
+            self._cancel_crop()
         elif self.mode == "review":
             self._back_to_camera()
+
+    def _on_dock_visibility(self, visible: bool):
+        # Also fires while the window is being destroyed (button may already be gone).
+        if self._closing:
+            return
+        try:
+            self.btn_telemetry.setChecked(visible)
+        except RuntimeError:
+            pass
 
     def _set_telemetry_visible(self, visible: bool):
         self.dock.setVisible(visible)
@@ -758,6 +858,11 @@ class MainWindow(QMainWindow):
         self._refresh_thumbs()
 
     def closeEvent(self, e):
+        self._closing = True
+        try:
+            self.dock.visibilityChanged.disconnect(self._on_dock_visibility)
+        except (RuntimeError, TypeError):
+            pass
         if self.worker is not None:
             self.worker.stop()
             self.worker.wait(3000)

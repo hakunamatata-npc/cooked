@@ -77,8 +77,11 @@ class TelemetryPanel(QScrollArea):
         lay.addWidget(_section("Inverse projection"))
         self.geo = _Form([
             ("detect", "Page detection"),
+            ("evidence", "Verification"),
             ("aspect", "Recovered aspect"),
             ("size", "Output size"),
+            ("fingers", "Fingers / hands"),
+            ("lines", "Ruled / grid lines"),
         ])
         lay.addWidget(self.geo)
 
@@ -132,7 +135,7 @@ class TelemetryPanel(QScrollArea):
         else:
             for k in ("sharpness", "luma", "glare", "shadow", "tilt", "coverage"):
                 f(k, "no page")
-        f("motion", f"{m.get('motion', 0):.2f}  (max 4.5)")
+        f("motion", f"{m.get('motion', 0):.2f}  (max 4.5)  · page score {m.get('page_score', 0):.2f}")
         f("perf", f"{report.elapsed_ms:.1f} ms  ·  {fps:.0f} fps")
 
     def show_page(self, page):
@@ -149,16 +152,34 @@ class TelemetryPanel(QScrollArea):
             b("gain", f"+{st['sharpness_gain_pct']:.0f} %  (best {st['best_sharpness']:.0f} vs burst mean {st['mean_sharpness']:.0f})")
             b("noise", f"{st['noise_sigma_ref']:.2f} → {st['noise_sigma_fused']:.2f}")
             b("snr", f"{st['snr_gain_db']:+.1f} dB measured  ({st['snr_theory_db']:.1f} dB = 10·log₁₀ N)")
-            b("align", ", ".join(st.get("align_methods", [])) or "single frame")
-        det = page.warp_info.get("detect", {})
-        self.geo.set("detect", "auto: " + str(det.get("method")) if page.detected else "manual / full frame")
+            b("align", (", ".join(st.get("align_methods", [])) or "single frame")
+              + f"\nstroke edges averaged over frames: {st.get('stroke_edges_averaged_pct', 0):.0f} %")
+        det = page.warp_info.get("detect", {}) or {}
+        mode = {"auto": "auto", "manual": "manual", "off": "off (whole picture)"}.get(page.crop_mode, page.crop_mode)
+        self.geo.set("detect", f"crop {mode} · " + (f"{det.get('method')} · score {det.get('score', 0):.2f}"
+                                                         f" of {det.get('hypotheses', '?')} hypotheses"
+                                                         if page.detected else "no confident page"))
+        if det.get("support") is not None:
+            self.geo.set("evidence", f"edge+polarity support {det['support']:.2f} (min side {det['min_support']:.2f})"
+                                     f"\npaper-like interior {det.get('paper_frac', 0):.0%} · "
+                                     f"border sides {det.get('border_sides', 0)}")
+        else:
+            self.geo.set("evidence", "–")
+        hi = page.hand_info or {}
+        self.geo.set("fingers", f"{hi.get('finger_blobs', 0)} removed ({hi.get('finger_frac', 0):.1%} of page)"
+                     if page.overrides.get("fingers", True) else "removal off")
+        self.geo.set("lines", f"{page.lines_found} found · {page.overrides.get('lines', 'fade')}"
+                              f" · stroke {page.overrides.get('stroke', 0) / 10:+.1f}px")
+        if page.warp_info.get("deskew_deg"):
+            self.geo.set("size", f"deskewed {page.warp_info['deskew_deg']:+.1f}°")
         if page.warp_info.get("aspect"):
             snap = page.warp_info.get("snapped")
             self.geo.set("aspect", f"{page.warp_info['aspect']:.3f} via {page.warp_info.get('aspect_method')}"
                          + (f" → snapped {snap}" if snap else "")
                          + (f"  (f≈{page.warp_info['focal_px']:.0f}px)" if page.warp_info.get("focal_px") else ""))
         if page.warped is not None:
-            self.geo.set("size", f"{page.warped.shape[1]}×{page.warped.shape[0]} px")
+            extra = f" · deskewed {page.warp_info['deskew_deg']:+.1f}°" if page.warp_info.get("deskew_deg") else ""
+            self.geo.set("size", f"{page.warped.shape[1]}×{page.warped.shape[0]} px{extra}")
 
         d = page.decision
         if d is not None:
@@ -179,7 +200,7 @@ class TelemetryPanel(QScrollArea):
                 best = max(d.search, key=lambda r: r["score"])
                 o("search", f"{len(d.search)} candidates in {d.elapsed_ms:.0f} ms, best score {best['score']:.2f}")
         t = page.timings
-        order = ["fusion_ms", "detect_ms", "warp_ms", "optimize_ms", "enhance_ms", "total_ms"]
+        order = ["fusion_ms", "detect_ms", "warp_ms", "fingers_ms", "optimize_ms", "enhance_ms", "total_ms"]
         self.timing.set("t", "  ".join(f"{k[:-3]} {t[k]:.0f}" for k in order if k in t) + "  (ms)")
 
         stages = [page.reference, page.source, page.warped, colorize_field(page.illumination), page.result]

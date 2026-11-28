@@ -156,6 +156,106 @@ def transform_quad(quad: np.ndarray, M: np.ndarray) -> np.ndarray:
     return (pts @ M.T).astype(np.float32)
 
 
+def render_copybook_page(width: int = 1240, seed: int = 0, ink_bgr=(150, 62, 30), pencil: bool = True):
+    """School copybook page: 5 mm grid, red margin line, blue ballpoint maths + pencil sketch."""
+    rng = np.random.default_rng(seed)
+    height = int(round(width * math.sqrt(2.0)))
+    sc = width / 1240.0
+    page = np.empty((height, width, 3), np.float32)
+    page[:] = (238, 241, 243)
+    page += cv2.GaussianBlur(rng.normal(0, 3.5, (height, width)).astype(np.float32), (0, 0), 1.2)[:, :, None]
+    grid = np.zeros((height, width), np.uint8)
+    step = int(round(42 * sc))
+    for x in range(step // 2, width, step):
+        cv2.line(grid, (x, 0), (x, height - 1), 255, 1, cv2.LINE_AA)
+    for y in range(step // 2, height, step):
+        cv2.line(grid, (0, y), (width - 1, y), 255, 1, cv2.LINE_AA)
+    _blend(page, grid, (196, 186, 176), 0.85)
+    margin = np.zeros((height, width), np.uint8)
+    mx = int(width * 0.86)
+    cv2.line(margin, (mx, 0), (mx, height - 1), 255, max(1, round(2 * sc)), cv2.LINE_AA)
+    _blend(page, margin, (70, 70, 215), 0.9)
+    ink = np.zeros((height, width), np.uint8)
+    rows = ["28 November", "Classwork", "3x + 7 = 22", "3x = 15   x = 5",
+            "S = a * b = 6 * 4 = 24 cm2", "Answer: 24", "(a + b)^2 = a^2 + 2ab + b^2"]
+    y = int(3.5 * step)
+    for i, text in enumerate(rows):
+        x0 = int(2 * step) if i > 1 else int(5 * step)
+        cv2.putText(ink, text, (x0, y), SCRIPT, 1.45 * sc, 255, max(1, round(2 * sc)), cv2.LINE_AA)
+        y += int(2 * step)
+    cv2.line(ink, (int(2 * step), y - int(1.2 * step)), (int(12 * step), y - int(1.2 * step)), 255,
+             max(1, round(2 * sc)), cv2.LINE_AA)                 # underline (must survive line removal)
+    _blend(page, ink, ink_bgr, 0.95)
+    pen = np.zeros((height, width), np.uint8)
+    if pencil:
+        cx, cy = int(width * 0.45), int(height * 0.72)
+        cv2.rectangle(pen, (cx - 6 * step, cy - 3 * step), (cx + 2 * step, cy + 3 * step), 255,
+                      max(1, round(2 * sc)), cv2.LINE_AA)
+        cv2.putText(pen, "a = 6", (cx - 3 * step, cy + 4 * step), SCRIPT, 1.1 * sc, 255, max(1, round(2 * sc)), cv2.LINE_AA)
+        _blend(page, pen, (150, 150, 150), 0.6)
+    masks = {"ink": ink > 128, "grid": grid > 100, "margin": margin > 128, "pencil": pen > 128}
+    return np.clip(page, 0, 255).astype(np.uint8), masks
+
+
+def add_fingers(scene: np.ndarray, quad: np.ndarray, seed: int = 0, sides=(3, 1), along=(0.55, 0.4)):
+    """Paint fingers that hold the page: they come from outside and overlap the page edge.
+
+    sides: 0=top 1=right 2=bottom 3=left. Returns (scene, finger mask bool in frame coords).
+    """
+    rng = np.random.default_rng(seed)
+    out = scene.astype(np.float32).copy()
+    H, W = out.shape[:2]
+    full = np.zeros((H, W), np.uint8)
+    q = np.asarray(quad, np.float64)
+    c = q.mean(axis=0)
+    page_w = float(np.linalg.norm(q[1] - q[0]))
+    for side, t in zip(sides, along):
+        p0, p1 = q[side], q[(side + 1) % 4]
+        base = p0 + t * (p1 - p0)
+        inward = c - base
+        inward /= max(np.linalg.norm(inward), 1e-6)
+        start = base - inward * 0.16 * page_w
+        tip = base + inward * 0.075 * page_w
+        width = 0.06 * page_w
+        m = np.zeros((H, W), np.uint8)
+        cv2.line(m, tuple(np.int32(start)), tuple(np.int32(tip)), 255, int(width), cv2.LINE_AA)
+        cv2.circle(m, tuple(np.int32(tip)), int(width / 2), 255, -1, cv2.LINE_AA)
+        # cylindrical shading across the finger
+        dist = cv2.distanceTransform((m > 0).astype(np.uint8), cv2.DIST_L2, 5)
+        shade = 0.72 + 0.28 * np.clip(dist / (width / 2), 0, 1)
+        skin = np.empty((H, W, 3), np.float32)
+        skin[:] = (118 + rng.uniform(-8, 8), 150 + rng.uniform(-8, 8), 208 + rng.uniform(-6, 6))
+        skin *= shade[:, :, None]
+        nail = np.zeros((H, W), np.uint8)
+        nc = tip - inward * width * 0.25
+        cv2.ellipse(nail, tuple(np.int32(nc)), (int(width * 0.28), int(width * 0.36)),
+                    float(np.degrees(np.arctan2(inward[1], inward[0]))) + 90, 0, 360, 255, -1, cv2.LINE_AA)
+        skin = np.where((nail > 0)[:, :, None], np.float32([190, 196, 226]), skin)
+        a = (m.astype(np.float32) / 255.0)[:, :, None]
+        # soft contact shadow next to the finger
+        sh = cv2.GaussianBlur(m.astype(np.float32) / 255.0, (0, 0), width * 0.25)
+        out *= 1.0 - 0.25 * sh[:, :, None] * (1 - a)
+        out = out * (1 - a) + skin * a
+        full = np.maximum(full, m)
+    return np.clip(out, 0, 255).astype(np.float32), full > 127
+
+
+def add_distractor_sheet(scene: np.ndarray, seed: int = 0):
+    """A second, smaller paper (e.g. a worksheet) lying next to the page."""
+    rng = np.random.default_rng(seed)
+    H, W = scene.shape[:2]
+    out = scene.copy()
+    pts = np.int32([[int(W * 0.02), int(H * 0.55)], [int(W * 0.2), int(H * 0.5)],
+                    [int(W * 0.23), int(H * 0.95)], [int(W * 0.04), int(H * 0.98)]])
+    m = np.zeros((H, W), np.uint8)
+    cv2.fillConvexPoly(m, pts, 255, cv2.LINE_AA)
+    a = (m.astype(np.float32) / 255.0)[:, :, None]
+    sheet = np.empty_like(out)
+    sheet[:] = (214, 220, 224)
+    sheet += rng.normal(0, 3, sheet.shape).astype(np.float32)
+    return out * (1 - a) + sheet * a
+
+
 def apply_lighting(page: np.ndarray, seed: int = 0, noise: float = 3.0):
     """Flat page with a strong lighting gradient + shadow (for photometric tests)."""
     rng = np.random.default_rng(seed)

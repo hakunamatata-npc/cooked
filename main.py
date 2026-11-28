@@ -43,9 +43,14 @@ def install_excepthook():
     def hook(exc_type, exc, tb):
         text = "".join(traceback.format_exception(exc_type, exc, tb))
         path = write_error_log(text)
+        if os.environ.get("SCHOOLSCANNER_NO_DIALOGS"):
+            return                                   # headless smoke tests: log only, never block
         try:
             from PySide6.QtWidgets import QApplication, QMessageBox
-            if QApplication.instance() is not None:
+            app = QApplication.instance()
+            # never pop a modal dialog while Qt is shutting down - it would hang the exit
+            if (app is not None and not app.closingDown()
+                    and any(w.isVisible() for w in app.topLevelWidgets())):
                 QMessageBox.critical(None, f"{APP_NAME} — something went wrong",
                                      f"An unexpected error occurred, but your scanned pages are still open.\n\n"
                                      f"{exc_type.__name__}: {exc}\n\nDetails were saved to:\n{path}")
@@ -135,6 +140,8 @@ def run_gui(smoke_dir: str | None = None, no_camera: bool = False) -> int:
 
     if smoke_dir:
         os.makedirs(smoke_dir, exist_ok=True)
+        os.environ["SCHOOLSCANNER_NO_DIALOGS"] = "1"
+        errors_before = _log_size()
 
         def populate():
             import numpy as np
@@ -157,13 +164,28 @@ def run_gui(smoke_dir: str | None = None, no_camera: bool = False) -> int:
             info = {"ok": len(win.pages) == 2 and os.path.exists(shot), "pages": len(win.pages),
                     "title": win.windowTitle(), "screenshot": shot,
                     "qt_platform": app.platformName()}
-            with open(os.path.join(smoke_dir, "smoke_result.json"), "w", encoding="utf-8") as fh:
-                json.dump(info, fh, indent=2)
-            app.exit(0 if info["ok"] else 1)
+            smoke_state.update(info)
+            win.close()                               # exercise the real shutdown path too
+            app.exit(0)
 
+        smoke_state: dict = {}
         QTimer.singleShot(300, populate)
-        QTimer.singleShot(5000, finish)
+        QTimer.singleShot(6000, finish)
+        QTimer.singleShot(60000, lambda: app.exit(3))  # watchdog: never hang a build
+        code = app.exec()
+        smoke_state["errors_logged"] = _log_size() > errors_before
+        smoke_state["ok"] = bool(smoke_state.get("ok")) and not smoke_state["errors_logged"] and code == 0
+        with open(os.path.join(smoke_dir, "smoke_result.json"), "w", encoding="utf-8") as fh:
+            json.dump(smoke_state, fh, indent=2)
+        return 0 if smoke_state["ok"] else 1
     return app.exec()
+
+
+def _log_size() -> int:
+    try:
+        return os.path.getsize(error_log_path())
+    except OSError:
+        return 0
 
 
 def main() -> int:

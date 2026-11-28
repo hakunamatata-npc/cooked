@@ -70,6 +70,11 @@ class CameraWorker(QThread):
         if not paused:
             self.checker.reset()
 
+    def set_page_checks(self, enabled: bool):
+        """Crop mode 'off' has no page to look for - skip the page-geometry checks."""
+        self.checker.page_checks = bool(enabled)
+        self.checker.reset()
+
     def request_burst(self, n: int):
         self._burst_request = int(n)
 

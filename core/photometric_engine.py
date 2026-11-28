@@ -50,6 +50,8 @@ class EnhanceParams:
     sauvola_window: int = 35        # px @ REF_LONG
     sauvola_k: float = 0.22
     despeckle_area: float = 8.0     # px^2 @ REF_LONG
+    stroke_weight: float = -0.6     # px @ REF_LONG; < 0 thinner strokes, > 0 bolder
+    lines: str = "fade"             # ruled/grid lines: keep | fade | remove
     brightness: float = 0.0         # manual override, -100..100
     contrast: float = 0.0           # manual override, -100..100
 
@@ -162,6 +164,117 @@ def despeckle(binary: np.ndarray, min_area: int) -> np.ndarray:
     return np.where(keep[labels], 0, 255).astype(np.uint8)
 
 
+_K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+
+
+def adjust_stroke_weight(gray_u8: np.ndarray, delta_px: float) -> np.ndarray:
+    """Thin (delta < 0) or embolden (delta > 0) dark strokes by a fractional pixel amount.
+
+    Grey-level morphology (max filter = paper grows into the stroke) blended for the
+    fractional part. Hairlines (<= 2 px, e.g. faint pencil) are protected so thinning
+    never deletes them.
+    """
+    if abs(delta_px) < 0.05:
+        return gray_u8
+    r = abs(delta_px)
+    k = int(r)
+    frac = r - k
+    op = cv2.dilate if delta_px < 0 else cv2.erode
+
+    def morph(rad):
+        if rad == 0:
+            return gray_u8
+        return op(gray_u8, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * rad + 1, 2 * rad + 1)))
+
+    out = morph(k).astype(np.float32) * (1 - frac) + morph(k + 1).astype(np.float32) * frac
+    if delta_px < 0:
+        hair = (cv2.morphologyEx(gray_u8, cv2.MORPH_CLOSE, _K3).astype(np.int16) - gray_u8) > 25
+        out[hair] = gray_u8[hair]
+    return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def binarize_smooth(gray_u8: np.ndarray, window: int, k: float, stroke_delta_px: float) -> np.ndarray:
+    """Sauvola at 2x supersampling + stroke-weight + contour smoothing, back to 1x.
+
+    Working at twice the resolution and median-filtering the binary contour averages the
+    stroke boundary positions, so edges come out smooth instead of pixel-jagged, and the
+    stroke weight can be changed in half-pixel steps.
+    """
+    h, w = gray_u8.shape
+    up = cv2.resize(gray_u8, (w * 2, h * 2), interpolation=cv2.INTER_CUBIC)
+    ink = (sauvola_threshold(up, odd(window * 2, 21), k) == 0).astype(np.uint8)
+    ink = (cv2.medianBlur(ink * 255, 3) > 0).astype(np.uint8)     # smooth contours first
+    steps = min(4, int(round(abs(stroke_delta_px) * 2)))
+    k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    for _ in range(steps):
+        if stroke_delta_px < 0:
+            # strokes <= 4 px at 2x (<= 2 px at 1x, e.g. pencil lines) are never thinned,
+            # so they cannot break into dashes; only bold strokes lose weight
+            thin_parts = ink & (1 - cv2.morphologyEx(ink, cv2.MORPH_OPEN, k5))
+            ink = cv2.erode(ink, _K3) | thin_parts
+        else:
+            ink = cv2.dilate(ink, _K3)
+    down = cv2.resize(ink * 255, (w, h), interpolation=cv2.INTER_AREA)
+    return np.where(down >= 110, 0, 255).astype(np.uint8)
+
+
+def ruled_line_mask(gray_u8: np.ndarray):
+    """Pixels of ruled / grid / margin lines that are lighter than handwriting.
+
+    Long thin straight structures are found by morphological opening with long
+    horizontal and vertical kernels on a half-resolution 'not paper' mask; pixels much
+    darker than the typical line tone are treated as ink crossing the line and kept.
+    Returns (mask bool, number of line structures).
+    """
+    h, w = gray_u8.shape
+    small = cv2.resize(gray_u8, (max(1, w // 2), max(1, h // 2)), interpolation=cv2.INTER_AREA)
+    faint = (small < 238).astype(np.uint8)
+    sh, sw = small.shape
+    hk = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, int(0.035 * sw)), 1))
+    vk = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(15, int(0.035 * sh))))
+    hl = cv2.morphologyEx(faint, cv2.MORPH_OPEN, hk)
+    vl = cv2.morphologyEx(faint, cv2.MORPH_OPEN, vk)
+
+    def long_only(m, axis_len, horizontal):
+        # Printed rules / grid / margin lines run across most of the sheet; a drawn box,
+        # fraction bar or underline does not - keep only structures spanning > 50 %.
+        n, lab, st, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+        if n <= 1:
+            return m, 0
+        ext = st[:, cv2.CC_STAT_WIDTH] if horizontal else st[:, cv2.CC_STAT_HEIGHT]
+        keep = ext >= 0.5 * axis_len
+        keep[0] = False
+        return keep[lab].astype(np.uint8), int(keep.sum())
+
+    hl, n_h = long_only(hl, sw, True)
+    vl, n_v = long_only(vl, sh, False)
+    lines = hl | vl
+    if n_h + n_v == 0 or lines.mean() < 0.001:
+        return np.zeros((h, w), bool), 0
+    lines = cv2.resize(lines * 255, (w, h), interpolation=cv2.INTER_NEAREST)
+    core = (lines > 0) & (gray_u8 < 238)
+    if not core.any():
+        return np.zeros((h, w), bool), 0
+    # Typical line darkness, measured on the line pixels themselves (not the paper around).
+    tone = float(np.percentile(gray_u8[core], 35))
+    ink_cut = tone - max(28.0, 0.45 * (255.0 - tone))
+    lines = cv2.dilate(lines, _K3) > 0
+    return lines & (gray_u8 >= ink_cut), int(n_h + n_v)
+
+
+def suppress_lines(img: np.ndarray, gray_u8: np.ndarray, mode: str):
+    """Fade or remove ruled/grid lines (img may be grey or BGR). Returns (img, n_lines)."""
+    if mode not in ("fade", "remove"):
+        return img, 0
+    mask, n = ruled_line_mask(gray_u8)
+    if n == 0 or not mask.any():
+        return img, 0
+    out = img.astype(np.float32)
+    amount = 1.0 if mode == "remove" else 0.7
+    out[mask] = out[mask] + amount * (255.0 - out[mask])
+    return np.clip(out, 0, 255).astype(np.uint8), n
+
+
 def apply_brightness_contrast(img: np.ndarray, brightness: float, contrast: float) -> np.ndarray:
     if abs(brightness) < 0.5 and abs(contrast) < 0.5:
         return img
@@ -172,11 +285,16 @@ def apply_brightness_contrast(img: np.ndarray, brightness: float, contrast: floa
 
 
 # --------------------------------------------------------------------------- pipeline
-def enhance(page_bgr: np.ndarray, params: EnhanceParams):
-    """Run the selected profile. Returns (output image, debug dict)."""
+def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False):
+    """Run the selected profile. Returns (output image, debug dict).
+
+    ``proxy=True`` is the optimiser's fast path on a small copy: no line suppression,
+    no supersampled binarisation, no stroke-weight change (they do not affect the
+    ink/paper separation the optimiser scores).
+    """
     h, w = page_bgr.shape[:2]
     f = max(h, w) / REF_LONG                      # spatial scale factor
-    p = params
+    p = params.copy(lines="keep", stroke_weight=0.0) if proxy else params
     debug: dict = {}
 
     if p.profile == "original":
@@ -193,11 +311,13 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams):
         R = percentile_stretch(R, p.black_pct, p.white_pct, p.white_margin, ref=lum).astype(np.uint8)
         if p.denoise_sigma > 0:
             R = cv2.bilateralFilter(R, 5, p.denoise_sigma, 3)
+        R, debug["lines"] = suppress_lines(R, cv2.cvtColor(R, cv2.COLOR_BGR2GRAY), p.lines)
         lab = cv2.cvtColor(R, cv2.COLOR_BGR2LAB)
         L = lab[:, :, 0]
         L = gamma_lut(L, p.gamma)
         L = ink_selective_clahe(L, p.clahe_clip, p.clahe_grid)
         L = unsharp_mask(L, sigma, p.unsharp_amount, p.unsharp_threshold)
+        L = adjust_stroke_weight(L, p.stroke_weight * f)
         lab[:, :, 0] = L
         out = cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
         hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV).astype(np.float32)
@@ -216,15 +336,19 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams):
         R = percentile_stretch(R, p.black_pct, p.white_pct, p.white_margin).astype(np.uint8)
         if p.denoise_sigma > 0:
             R = cv2.bilateralFilter(R, 5, p.denoise_sigma, 3)
+        R, debug["lines"] = suppress_lines(R, R, "remove" if (p.lines == "fade" and p.profile == "bw") else p.lines)
         g = gamma_lut(R, p.gamma)
         g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
         g = unsharp_mask(g, sigma, p.unsharp_amount, p.unsharp_threshold)
         if p.profile == "bw":
             win = odd(p.sauvola_window * f, 11)
-            out = sauvola_threshold(g, win, p.sauvola_k)
+            if proxy:
+                out = sauvola_threshold(g, win, p.sauvola_k)
+            else:
+                out = binarize_smooth(g, win, p.sauvola_k, p.stroke_weight * f)
             out = despeckle(out, int(round(p.despeckle_area * f * f)))
         else:
-            out = g
+            out = adjust_stroke_weight(g, p.stroke_weight * f)
         debug["illumination"] = field
         debug["reflectance"] = R
 

@@ -32,7 +32,10 @@ PROFILE_LABELS = {
     "original": "Original (Cropped Only)",
 }
 
-DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100}
+# stroke: tenths of a pixel at the reference size (-6 = "slightly thinner" default)
+# lines: keep | fade | remove   fingers: replace hands/fingers with blank paper
+DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100,
+                     "stroke": -6, "lines": "fade", "fingers": True}
 
 
 @dataclass
@@ -210,7 +213,7 @@ def optimize(page_bgr: np.ndarray, force_profile: str | None = None) -> Decision
     base = _base_params(profile, metrics)
     best, best_score, log = base, -1e9, []
     for cand in _candidates(base):
-        out, _ = enhance(aux["small"], cand)
+        out, _ = enhance(aux["small"], cand, proxy=True)
         sc = _score(out, aux, profile)
         log.append({"gamma": round(cand.gamma, 2), "clahe": round(cand.clahe_clip, 2),
                     "k": round(cand.sauvola_k, 3), "score": round(sc, 3)})
@@ -229,4 +232,6 @@ def apply_overrides(params: EnhanceParams, overrides: dict | None) -> EnhancePar
         unsharp_amount=params.unsharp_amount * float(o["sharpness"]) / 100.0,
         brightness=float(o["brightness"]),
         contrast=float(o["contrast"]),
+        stroke_weight=float(o["stroke"]) / 10.0,
+        lines=str(o["lines"]),
     )

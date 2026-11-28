@@ -4,8 +4,8 @@ from __future__ import annotations
 import numpy as np
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import (QButtonGroup, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-                               QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
+                               QPushButton, QScrollArea, QSizePolicy, QSlider, QVBoxLayout, QWidget)
 
 from core.auto_optimizer import DEFAULT_OVERRIDES, PROFILE_LABELS
 from ui.camera_view import bgr_to_qimage, fit_rect
@@ -163,6 +163,35 @@ class PreviewPanel(QWidget):
             s.valueChanged.connect(self._emit_overrides)
             self.sliders[key] = (s, val)
         sl.addLayout(grid)
+
+        # stroke weight: tenths of a pixel (negative = thinner handwriting lines)
+        stroke_row = QGridLayout()
+        self.stroke = QSlider(Qt.Orientation.Horizontal)
+        self.stroke.setRange(-20, 20)
+        self.stroke.setValue(DEFAULT_OVERRIDES["stroke"])
+        self.stroke_val = QLabel()
+        self.stroke_val.setFixedWidth(64)
+        self.stroke_val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        stroke_row.addWidget(QLabel("Stroke weight (thinner ← → bolder)"), 0, 0, 1, 2)
+        stroke_row.addWidget(self.stroke, 1, 0)
+        stroke_row.addWidget(self.stroke_val, 1, 1)
+        self.stroke.valueChanged.connect(self._stroke_label)
+        self.stroke.valueChanged.connect(self._emit_overrides)
+        self._stroke_label(self.stroke.value())
+        sl.addLayout(stroke_row)
+
+        lines_row = QHBoxLayout()
+        lines_row.addWidget(QLabel("Ruled / grid lines"))
+        self.lines = QComboBox()
+        for label, key in (("Fade", "fade"), ("Remove", "remove"), ("Keep", "keep")):
+            self.lines.addItem(label, key)
+        self.lines.currentIndexChanged.connect(self._emit_overrides)
+        lines_row.addWidget(self.lines, 1)
+        sl.addLayout(lines_row)
+        self.fingers = QCheckBox("Remove fingers / hands (fill with blank paper)")
+        self.fingers.setChecked(True)
+        self.fingers.toggled.connect(self._emit_overrides)
+        sl.addWidget(self.fingers)
         reset = QPushButton("Reset adjustments")
         reset.clicked.connect(self.reset_sliders)
         sl.addWidget(reset)
@@ -211,7 +240,14 @@ class PreviewPanel(QWidget):
         for k, (s, lab) in self.sliders.items():
             s.setValue(int(overrides.get(k, DEFAULT_OVERRIDES[k])))
             lab.setText(str(s.value()))
+        self.stroke.setValue(int(overrides.get("stroke", DEFAULT_OVERRIDES["stroke"])))
+        idx = self.lines.findData(overrides.get("lines", DEFAULT_OVERRIDES["lines"]))
+        self.lines.setCurrentIndex(max(0, idx))
+        self.fingers.setChecked(bool(overrides.get("fingers", True)))
         self._silent = False
+
+    def _stroke_label(self, v: int):
+        self.stroke_val.setText(f"{v / 10:+.1f} px" if v else "original")
 
     def set_decision(self, decision, profile: str):
         if decision is None:
@@ -236,9 +272,18 @@ class PreviewPanel(QWidget):
         self._silent = True
         for k, (s, _) in self.sliders.items():
             s.setValue(DEFAULT_OVERRIDES[k])
+        self.stroke.setValue(DEFAULT_OVERRIDES["stroke"])
+        self.lines.setCurrentIndex(max(0, self.lines.findData(DEFAULT_OVERRIDES["lines"])))
+        self.fingers.setChecked(True)
         self._silent = False
         self._emit_overrides()
 
+    def overrides(self) -> dict:
+        o = {k: s.value() for k, (s, _) in self.sliders.items()}
+        o.update({"stroke": self.stroke.value(), "lines": self.lines.currentData() or "fade",
+                  "fingers": self.fingers.isChecked()})
+        return o
+
     def _emit_overrides(self, *_):
         if not self._silent:
-            self.overrides_changed.emit({k: s.value() for k, (s, _) in self.sliders.items()})
+            self.overrides_changed.emit(self.overrides())
