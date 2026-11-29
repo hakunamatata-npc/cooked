@@ -11,6 +11,8 @@ Detection (v2) is hypothesis-and-verify instead of "largest bright blob":
      that run off the frame can still be represented.
    - region-based: contours of Canny / Otsu / "paper-likeness" masks (skin removed),
      reduced to quadrilaterals.
+   - learned: the page map of a small network trained on real camera frames
+     (core/page_segmenter.py) is reduced to quadrilaterals too.
 3. *Verification*: every hypothesis is scored by edge support sampled along each side
    (skin-occluded samples count as neutral, so fingers do not break a side), contrast
    polarity (paper brighter inside than outside), paper-likeness of the interior
@@ -32,12 +34,19 @@ import math
 import cv2
 import numpy as np
 
+from . import page_segmenter
 from .hand_mask import skin_mask
 from .imgutils import odd, to_gray
 
 A4_RATIO = 1.0 / math.sqrt(2.0)      # width / height of a portrait A4 sheet
 LETTER_RATIO = 8.5 / 11.0
 MIN_CONFIDENCE = 0.06
+# Combining classical edge evidence with the learned page map (tuned on held-out real frames):
+# score = SEG_SCALE * page_iou ** SEG_POW * (SEG_FLOOR + (1 - SEG_FLOOR) * min(1, edge_score / SEG_EDGE_REF))
+SEG_SCALE = 0.6
+SEG_POW = 4.0
+SEG_FLOOR = 0.35
+SEG_EDGE_REF = 0.25
 _T_SAMPLES = np.linspace(0.06, 0.94, 32)
 
 
@@ -147,6 +156,11 @@ class _Evidence:
                                 interpolation=cv2.INTER_NEAREST) > 0
         self.tPaper = (self.tL > 0.72 * self.ref_L) & (self.tC < 24)
         self.L16 = self.L.astype(np.int16)
+        self.seg = self.tSeg = None                    # learned page map (set by find_document_quad)
+
+    def set_page_map(self, prob: np.ndarray):
+        self.seg = cv2.resize(prob, (self.w, self.h), interpolation=cv2.INTER_LINEAR)
+        self.tSeg = cv2.resize(prob, (self.tL.shape[1], self.tL.shape[0]), interpolation=cv2.INTER_AREA)
 
 
 # --------------------------------------------------------------------------- hypotheses
@@ -322,6 +336,34 @@ def _region_quads(ev: _Evidence, fast: bool):
     return out
 
 
+def _mask_quads(ev: _Evidence):
+    """Quadrilaterals from the learned page map (largest confident regions)."""
+    out = []
+    for thr in (0.5, 0.7):
+        m = (ev.seg > thr).astype(np.uint8)
+        m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        for c in sorted(contours, key=cv2.contourArea, reverse=True)[:2]:
+            if cv2.contourArea(c) < 0.04 * ev.w * ev.h:
+                break
+            q = _quad_from_contour(c)
+            if q is not None:
+                out.append(("learned", q))
+    return out
+
+
+def _page_iou(q: np.ndarray, ev: _Evidence) -> float:
+    """Soft intersection-over-union of a quad with the learned page map."""
+    mask = np.zeros(ev.tSeg.shape, np.float32)
+    cv2.fillConvexPoly(mask, np.round(q * ev.ts).astype(np.int32), 1.0)
+    inter = float((mask * ev.tSeg).sum())
+    return inter / max(float(mask.sum() + ev.tSeg.sum()) - inter, 1e-6)
+
+
+def _combine(edge_score: float, page_iou: float) -> float:
+    return SEG_SCALE * page_iou ** SEG_POW * (SEG_FLOOR + (1.0 - SEG_FLOOR) * min(1.0, edge_score / SEG_EDGE_REF))
+
+
 # --------------------------------------------------------------------------- verification
 def _score(q: np.ndarray, ev: _Evidence):
     """Return (score, details) for a quad in work coordinates, or (0, None) if implausible."""
@@ -393,9 +435,14 @@ def _score(q: np.ndarray, ev: _Evidence):
 
     score = (math.sqrt(area_frac) * (0.05 + support) ** 1.5 * (0.2 + 0.8 * min(1.0, min_sup / 0.3))
              * (0.2 + 0.8 * paper) * pf * 0.9 ** nb)
-    return float(score), {"support": round(support, 3), "min_support": round(min_sup, 3),
-                          "paper": round(float(paper), 3), "paper_frac": round(paper_frac, 3),
-                          "area_frac": round(area_frac, 3), "border_sides": nb}
+    det = {"support": round(support, 3), "min_support": round(min_sup, 3),
+           "paper": round(float(paper), 3), "paper_frac": round(paper_frac, 3),
+           "area_frac": round(area_frac, 3), "border_sides": nb}
+    if ev.tSeg is not None:
+        iou = _page_iou(q, ev)
+        det.update(edge_score=round(float(score), 3), page_iou=round(iou, 3))
+        score = _combine(float(score), iou)
+    return float(score), det
 
 
 # --------------------------------------------------------------------------- refinement
@@ -463,12 +510,19 @@ def _refine(img: np.ndarray, q: np.ndarray) -> np.ndarray:
 
 
 # --------------------------------------------------------------------------- API
-def find_document_quad(img: np.ndarray, fast: bool = False, work_width: int | None = None):
-    """Locate the page. Returns (quad float32 [TL,TR,BR,BL] in image coords or None, info)."""
+def find_document_quad(img: np.ndarray, fast: bool = False, work_width: int | None = None,
+                       use_learned: bool = True):
+    """Locate the page. Returns (quad float32 [TL,TR,BR,BL] in image coords or None, info).
+    ``use_learned=False`` uses the classical edge evidence only."""
     h0, w0 = img.shape[:2]
     ww = work_width or (400 if fast else 900)
     ev = _Evidence(img, ww, fast)
+    prob = page_segmenter.page_probability(img) if use_learned else None
+    if prob is not None:
+        ev.set_page_map(prob)
     hyps = _region_quads(ev, fast) + _line_quads(ev, max_lines=8 if fast else 14, max_quads=30 if fast else 160)
+    if prob is not None:
+        hyps += _mask_quads(ev)
     best, best_score, best_info, best_method = None, 0.0, None, None
     for method, q in hyps:
         sc, det = _score(q, ev)

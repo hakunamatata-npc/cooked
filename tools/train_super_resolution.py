@@ -256,16 +256,65 @@ def psnr(a, b) -> float:
     return 10 * math.log10(255.0 ** 2 / max(mse, 1e-10))
 
 
+def load_real_pairs(path):
+    """Real camera pairs from tools/real_sr_pairs.py: lists of (input page, 2x target page)."""
+    z = np.load(path)
+    n = int(z["n"])
+    return [z[f"hr{k}"] for k in range(n)], [z[f"lr{k}"] for k in range(n)]
+
+
+def sample_real_batch(rng, hr, lr, batch):
+    """Random aligned patches from real page pairs (mirror/transpose augmentation)."""
+    lrp, hrp = [], []
+    while len(lrp) < batch:
+        k = int(rng.integers(len(lr)))
+        h, w = lr[k].shape
+        y, x = int(rng.integers(0, h - LR_PATCH)), int(rng.integers(0, w - LR_PATCH))
+        a = lr[k][y:y + LR_PATCH, x:x + LR_PATCH]
+        b = hr[k][SCALE * y:SCALE * (y + LR_PATCH), SCALE * x:SCALE * (x + LR_PATCH)]
+        if a.std() < 4:                              # blank paper teaches nothing
+            continue
+        if rng.random() < 0.5:
+            a, b = a[:, ::-1], b[:, ::-1]
+        if rng.random() < 0.5:
+            a, b = a.T, b.T
+        lrp.append(np.ascontiguousarray(a))
+        hrp.append(np.ascontiguousarray(b))
+    lrp, hrp = np.stack(lrp), np.stack(hrp)
+    up = bicubic_batch(lrp)
+    to = lambda a: a.astype(np.float32) / 255.0 - 0.5                      # noqa: E731
+    return to(lrp)[..., None], to(up.clip(0, 255)), to(hrp)
+
+
+def params_from_onnx(path):
+    """Start from an exported model (fine-tuning)."""
+    import onnx
+    from onnx import numpy_helper
+    w = {t.name: numpy_helper.to_array(t) for t in onnx.load(path).graph.initializer}
+    return [{"w": np.ascontiguousarray(w[f"w{i}"].transpose(2, 3, 1, 0)).astype(np.float32),
+             "b": w[f"b{i}"].astype(np.float32)} for i in range(len(LAYERS))]
+
+
 def train(args):
     import jax
     import jax.numpy as jnp
     import optax
     t0 = time.time()
-    hr, lr = build_dataset(args.tiles, args.seed)
-    vhr, vlr = build_dataset(48, args.seed + 999, views=1)
-    print(f"dataset: {len(hr)} training views, {len(vhr)} validation tiles ({time.time() - t0:.0f} s)", flush=True)
+    if args.real_pairs:
+        hr, lr = load_real_pairs(args.real_pairs)
+        vhr, vlr = load_real_pairs(args.real_val) if args.real_val else (hr[:8], lr[:8])
+        print(f"REAL camera pairs: {len(hr)} training pages, {len(vhr)} validation pages", flush=True)
+    else:
+        hr, lr = build_dataset(args.tiles, args.seed)
+        vhr, vlr = build_dataset(48, args.seed + 999, views=1)
+        print(f"dataset: {len(hr)} training views, {len(vhr)} validation tiles ({time.time() - t0:.0f} s)", flush=True)
 
-    params = jax.tree_util.tree_map(jnp.asarray, init_params(args.seed))
+    start = params_from_onnx(args.init) if args.init else init_params(args.seed)
+    if args.init:
+        v_bic, v_net = evaluate(start, vhr, vlr)
+        print(f"starting model {os.path.basename(args.init)}: validation PSNR bicubic {v_bic:.2f} dB, "
+              f"network {v_net:.2f} dB", flush=True)
+    params = jax.tree_util.tree_map(jnp.asarray, start)
     sched = optax.cosine_decay_schedule(args.lr, args.steps, alpha=0.01)
     opt = optax.adam(sched)
     state = opt.init(params)
@@ -282,7 +331,8 @@ def train(args):
 
     rng = np.random.default_rng(args.seed + 1)
     for i in range(1, args.steps + 1):
-        x, up, y = sample_batch(rng, hr, lr, args.batch)
+        x, up, y = (sample_real_batch(rng, hr, lr, args.batch) if args.real_pairs
+                    else sample_batch(rng, hr, lr, args.batch))
         params, state, loss = step(params, state, x, up, y)
         if i % 500 == 0 or i == 1:
             print(f"step {i:6d}  loss {float(loss):.5f}  {time.time() - t0:5.0f} s", flush=True)
@@ -356,6 +406,9 @@ def main():
     ap.add_argument("--batch", type=int, default=32)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--seed", type=int, default=2026)
+    ap.add_argument("--real-pairs", help="train ONLY on real camera pairs (.npz from tools/real_sr_pairs.py)")
+    ap.add_argument("--real-val", help="real camera pairs for validation (held-out documents)")
+    ap.add_argument("--init", help="start from this exported model (fine-tuning)")
     train(ap.parse_args())
 
 
