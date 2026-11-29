@@ -564,10 +564,17 @@ def compute_output_size(quad: np.ndarray, img_shape, max_long: int = 2400, snap:
                             "upsample": round(float(upsample), 3), "blur_px": capture_blur_px(upsample)}
 
 
-def warp_document(img: np.ndarray, quad: np.ndarray, max_long: int = 2400, trim: float = 0.012):
-    """Inverse-projection: map the page quad onto a flat rectangle. Returns (page, info)."""
+def warp_document(img: np.ndarray, quad: np.ndarray, max_long: int = 2400, trim: float = 0.012,
+                  sample_scale: float = 1.0):
+    """Inverse-projection: map the page quad onto a flat rectangle. Returns (page, info).
+
+    ``sample_scale`` < 1 samples the page at that fraction of the output size (the pipeline
+    flattens at native resolution and lets the super-resolution network enlarge it).
+    """
     quad = order_corners(quad)
     (out_w, out_h), info = compute_output_size(quad, img.shape, max_long=max_long)
+    if sample_scale != 1.0:
+        out_w, out_h = max(8, int(round(out_w * sample_scale))), max(8, int(round(out_h * sample_scale)))
     dst = np.float32([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]])
     H = cv2.getPerspectiveTransform(quad, dst)
     page = cv2.warpPerspective(img, H, (out_w, out_h), flags=cv2.INTER_CUBIC,

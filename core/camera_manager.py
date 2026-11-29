@@ -42,7 +42,7 @@ def open_camera(index: int = 0, resolutions=((1920, 1080), (1280, 720))):
             name = {cv2.CAP_DSHOW: "DirectShow", cv2.CAP_MSMF: "MediaFoundation"}.get(backend, "default")
             return cap, f"{frame.shape[1]}×{frame.shape[0]} @ {fps:.0f} fps ({name})"
         cap.release()
-    raise CameraError(f"No camera found at index {index}. Plug in a webcam or use Import Photos.")
+    raise CameraError(f"Camera {index} was not found. Connect a webcam or use Import photos.")
 
 
 class CameraWorker(QObject):
@@ -136,7 +136,7 @@ class CameraWorker(QObject):
         except Exception:  # noqa: BLE001 - never die silently: log it and tell the UI
             log_error(traceback.format_exc(), "camera thread")
             if not self._stop:
-                self.failed.emit("The camera stopped unexpectedly. Pick the camera again, or use Import Photos.")
+                self.failed.emit("The camera stopped unexpectedly. Select it again or use Import photos.")
         finally:
             cap.release()
 
@@ -173,8 +173,8 @@ class CameraWorker(QObject):
                 if bad_frames == 1:
                     log_error(traceback.format_exc(), "live frame analysis")
                 if bad_frames >= self.MAX_BAD_FRAMES:
-                    self.failed.emit("Live page checking stopped working. Pick the camera again, "
-                                     "or use Import Photos.")
+                    self.failed.emit("Live page checking stopped working. Select the camera again "
+                                     "or use Import photos.")
                     return
                 self._reset_requested = True
                 continue

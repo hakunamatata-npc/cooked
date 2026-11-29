@@ -113,7 +113,7 @@ class CameraView(QWidget):
             p.setFont(f)
             text = rep.message
             if rep.level == "ok" and self._auto_progress > 0:
-                text += "  Auto-capture…"
+                text += "  Capturing automatically…"
             tw = p.fontMetrics().horizontalAdvance(text) + 48
             banner = QRectF(self.width() / 2 - tw / 2, 14, tw, 46)
             bg = QColor(color)
@@ -137,7 +137,7 @@ class CameraView(QWidget):
             p.setPen(QColor(255, 255, 255))
             if self._burst is not None:
                 i, n = self._burst
-                msg = f"Capturing burst  {i}/{n}\nHold still"
+                msg = f"Hold still  {i} of {n}"
                 w = target.width() * 0.5
                 bar_bg = QRectF(target.center().x() - w / 2, target.center().y() + 50, w, 10)
                 p.setPen(Qt.PenStyle.NoPen)

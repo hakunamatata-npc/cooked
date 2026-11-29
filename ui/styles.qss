@@ -8,9 +8,10 @@ QMainWindow, QWidget { background: #0f141c; }
 QLabel { background: transparent; }
 QLabel#brand { font-size: 16pt; font-weight: 700; color: #f8fafc; padding-right: 8px; }
 QLabel#dim { color: #94a3b8; }
-QLabel#sectionTitle { font-size: 10pt; font-weight: 700; color: #7dd3fc; letter-spacing: 0.5px; }
+QLabel#sectionTitle { font-size: 9pt; font-weight: 700; color: #7dd3fc; letter-spacing: 1px; padding-top: 2px; }
+QLabel#value { font-family: "Cascadia Mono", "Consolas", monospace; font-size: 9pt; color: #7dd3fc; }
 QLabel#mono { font-family: "Cascadia Mono", "Consolas", monospace; font-size: 9pt; color: #e2e8f0; }
-QLabel#decision { color: #cbd5e1; background: #111827; border: 1px solid #1f2937; border-radius: 8px; padding: 8px; }
+QLabel#decision { color: #cbd5e1; background: #111827; border: 1px solid #1f2937; border-radius: 8px; padding: 8px 10px; }
 QLabel#hint { color: #94a3b8; }
 QLabel#thumb { background: #0b1017; border: 1px solid #1f2937; border-radius: 6px; }
 
@@ -30,7 +31,11 @@ QPushButton#capture {
 }
 QPushButton#capture:hover { background: #15803d; }
 QPushButton#danger { background: #3f1d1d; border-color: #7f1d1d; color: #fecaca; }
+QPushButton#danger:hover { background: #4c1d1d; border-color: #991b1b; }
 QPushButton#preset { text-align: left; padding: 8px 12px; }
+QPushButton#preset:checked { border-left: 3px solid #38bdf8; padding-left: 10px; font-weight: 600; }
+QPushButton#subtle { background: transparent; border: none; color: #7dd3fc; padding: 4px 0; text-align: left; }
+QPushButton#subtle:hover { color: #bae6fd; }
 QPushButton#toastButton { background: #0f172a; border-color: #38bdf8; }
 
 QLineEdit, QSpinBox, QComboBox {
@@ -47,6 +52,7 @@ QSlider::sub-page:horizontal { background: #38bdf8; border-radius: 2px; }
 QSlider::handle:horizontal { background: #f8fafc; width: 14px; height: 14px; margin: -6px 0; border-radius: 7px; }
 
 QFrame#sidePanel { background: #0b1017; border-left: 1px solid #1f2937; }
+QFrame#actionBar { background: #0b1017; border-left: 1px solid #1f2937; border-top: 1px solid #1f2937; }
 QFrame#exportBar { background: #111827; border: 1px solid #1f2937; border-radius: 10px; }
 QFrame#card { background: #111827; border: 1px solid #1f2937; border-radius: 8px; }
 QFrame#toast { background: #1e293b; border: 1px solid #38bdf8; border-radius: 10px; }

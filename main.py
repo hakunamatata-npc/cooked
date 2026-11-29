@@ -19,7 +19,7 @@ import traceback
 from core.resources import error_log_path, log_error, resource_path  # noqa: F401  (resource_path re-exported)
 
 APP_NAME = "SchoolScanner"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 
 
 def _fix_std_streams():
@@ -140,6 +140,12 @@ def run_selftest(out_dir: str) -> int:
         result["profile"] = page.decision.profile
         result["timings_ms"] = page.timings
 
+        # The resolution enhancer must load and run inside the packaged .exe (model file + cv2.dnn).
+        from core import super_resolution
+        small = cv2.resize(cv2.cvtColor(page_img, cv2.COLOR_BGR2GRAY), (310, 438), interpolation=cv2.INTER_AREA)
+        big, sr_info = super_resolution.upscale(small)
+        result["super_resolution"] = {**sr_info, "shape": list(big.shape)}
+
         color_img, _ = synthetic.render_page(seed=8, highlighter=True)
         imp = pipeline.process_image(np.clip(synthetic.make_scene(color_img, seed=8)[0], 0, 255).astype(np.uint8))
         pdf = pdf_exporter.export_pdf([page.final_image(), imp.final_image()],
@@ -148,7 +154,7 @@ def run_selftest(out_dir: str) -> int:
         result["pdf"] = pdf
         result["seconds"] = round(time.perf_counter() - t0, 2)
         ok = (page.detected and page.fusion_stats["kept"] >= 2 and pdf["pages"] == 2 and pdf["bytes"] > 1000
-              and rep.code == "ready")
+              and rep.code == "ready" and sr_info["method"] == "network x2" and big.shape == (876, 620))
         result["ok"] = bool(ok)
     except Exception:  # noqa: BLE001
         result["error"] = traceback.format_exc()

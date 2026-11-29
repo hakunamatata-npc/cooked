@@ -178,11 +178,11 @@ class Receiver(QObject):
 
 # --------------------------------------------------------------------------- sections
 def test_telemetry():
-    print("\n[1] Judge Mode telemetry without a page")
+    print("\n[1] Inspector without a page")
     panel = TelemetryPanel()
     page, _ = synthetic.render_page(seed=1)
-    cases = {"empty desk": (synthetic.make_scene(page, seed=1, with_page=False)[0], True, "no page found"),
-             "crop Off": (synthetic.make_scene(page, seed=1, shadow=False)[0], False, "crop off")}
+    cases = {"empty desk": (synthetic.make_scene(page, seed=1, with_page=False)[0], True, "No page found"),
+             "whole photo": (synthetic.make_scene(page, seed=1, shadow=False)[0], False, "whole photo")}
     for name, (sc, page_checks, expect) in cases.items():
         cc = ConditionChecker()
         cc.page_checks = page_checks
@@ -458,7 +458,7 @@ def test_imports():
         idle(win)
         pump(0.5)
         got = [p.name for p in win.pages]
-        check("page order kept when '+ Add page' is clicked mid-import",
+        check("page order kept when Add page is clicked mid-import",
               running and got == [os.path.basename(f) for f in files], f"strip: {got}")
     finally:
         dispose(win)

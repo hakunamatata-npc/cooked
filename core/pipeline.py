@@ -13,13 +13,15 @@ import numpy as np
 
 from .auto_optimizer import DEFAULT_OVERRIDES, Decision, apply_overrides, optimize
 from .burst_fusion import fuse_burst
-from .document_detector import (find_document_quad, full_image_quad, order_corners, resize_full_frame,
-                                warp_document)
+from . import super_resolution
+from .document_detector import (compute_output_size, find_document_quad, full_image_quad, order_corners,
+                                resize_full_frame, warp_document)
 from .imgutils import resize_long, rotate90, to_gray
 from .photometric_engine import enhance
 
 CROP_MODES = ("auto", "manual", "off")
 AUTO_CONFIDENT = 0.25          # detector score above which Auto crops without asking
+SR_OUTPUT_BLUR_PX = 1.0        # stroke blur left after the super-resolution network (output pixels)
 _ids = itertools.count(1)
 
 
@@ -116,9 +118,22 @@ def estimate_skew_deg(gray: np.ndarray, max_deg: float = 6.0) -> float:
     return best if abs(best) >= 0.3 else 0.0
 
 
+def _super_resolved(info: dict, sr: dict) -> dict:
+    info["super_resolution"] = sr
+    if sr.get("method") == "network x2":
+        info["blur_px"] = SR_OUTPUT_BLUR_PX         # the network removed most of the camera blur
+    return info
+
+
 def _geometry(source: np.ndarray, crop_mode: str, quad: np.ndarray):
+    """Flat page at output size. When the page has to be enlarged (a webcam frame), it is
+    flattened at native resolution and enlarged 2x by the super-resolution network, which
+    restores crisp strokes instead of spreading the camera's blur over more pixels."""
     if crop_mode == "off":
         img, info = resize_full_frame(source)
+        if info["upsample"] >= super_resolution.MIN_UPSAMPLE:
+            img, sr = super_resolution.upscale(source, (img.shape[1], img.shape[0]))
+            info = _super_resolved(info, sr)
         ang = estimate_skew_deg(to_gray(img))
         if ang:
             h, w = img.shape[:2]
@@ -126,6 +141,16 @@ def _geometry(source: np.ndarray, crop_mode: str, quad: np.ndarray):
             img = cv2.warpAffine(img, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
         info["deskew_deg"] = round(ang, 2)
         return img, info
+    (out_w, out_h), size_info = compute_output_size(order_corners(quad), source.shape)
+    up = size_info["upsample"]
+    if up >= super_resolution.MIN_UPSAMPLE:
+        # Sample the page at (about) the camera's own resolution - never below half the output
+        # size - then let the network enlarge it 2x and fit it to the output size.
+        scale = max(1.0 / up, 1.0 / super_resolution.SCALE)
+        native, info = warp_document(source, quad, sample_scale=scale)
+        page, sr = super_resolution.upscale(native, (out_w, out_h))
+        info["size"] = [int(page.shape[1]), int(page.shape[0])]
+        return page, _super_resolved(info, sr)
     return warp_document(source, quad)
 
 

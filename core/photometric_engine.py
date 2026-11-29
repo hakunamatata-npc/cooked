@@ -29,12 +29,12 @@ import numpy as np
 from .imgutils import estimate_noise_sigma, odd, smoothstep, to_gray
 
 REF_LONG = 2000.0
-PROFILES = ("color", "natural", "pencil", "bw", "original")
+PROFILES = ("color", "natural", "pencil", "original")
 
 
 @dataclass
 class EnhanceParams:
-    profile: str = "pencil"         # color | natural | pencil | bw | original
+    profile: str = "pencil"         # color | natural | pencil | original
     illum_strength: float = 1.0     # 0 = keep lighting, 1 = full reflectance recovery
     white_pct: float = 60.0         # percentile of R used as the paper-white reference
     white_margin: float = 0.97
@@ -47,9 +47,7 @@ class EnhanceParams:
     unsharp_amount: float = 0.8
     unsharp_threshold: float = 3.0
     saturation: float = 1.25
-    ink_threshold: float = 0.5      # B&W: ink if darker than this share of its stroke's contrast
     separation: float = 1.0         # letter separation strength (0 = off)
-    despeckle_area: float = 8.0     # px^2 @ REF_LONG
     stroke_weight: float = -0.6     # px @ REF_LONG; < 0 thinner strokes, > 0 bolder
     lines: str = "thin"             # ruled/grid lines: thin | fade | remove | keep
     brightness: float = 0.0         # manual override, -100..100
@@ -193,46 +191,6 @@ def separate_strokes(gray_u8: np.ndarray, radius: int, floor: float, softness: f
     sharp = paper - s * span
     w = smoothstep(0.6 * floor, floor, span)
     return np.clip(g + w * (sharp - g), 0, 255).astype(np.uint8)
-
-
-def binarize_strokes(gray_u8: np.ndarray, radius: int, floor: float, threshold: float,
-                     stroke_delta_px: float, supersample: bool = True) -> np.ndarray:
-    """Ink where a pixel is darker than ``threshold`` of its own stroke's contrast (0.5 = the
-    edge of a blurred stroke). The decision is made on a smooth map upsampled 2x, so contours
-    come out smooth and stroke weight can change in half-pixel steps."""
-    t, span = local_stroke_contrast(gray_u8, radius)
-    h, w = gray_u8.shape
-    if not supersample:
-        return np.where((t > threshold) & (span > floor), np.uint8(0), np.uint8(255))
-    t2 = cv2.resize(t, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR)
-    s2 = cv2.resize(span, (w * 2, h * 2), interpolation=cv2.INTER_LINEAR)
-    ink = ((t2 > threshold) & (s2 > floor)).astype(np.uint8)
-    ink = (cv2.medianBlur(ink * 255, 3) > 0).astype(np.uint8)     # smooth contours first
-    steps = min(4, int(round(abs(stroke_delta_px) * 2)))
-    k5 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    for _ in range(steps):
-        if stroke_delta_px < 0:
-            # strokes <= 4 px at 2x (<= 2 px at 1x, e.g. pencil lines) are never thinned,
-            # so they cannot break into dashes; only bold strokes lose weight
-            thin_parts = ink & (1 - cv2.morphologyEx(ink, cv2.MORPH_OPEN, k5))
-            ink = cv2.erode(ink, _K3) | thin_parts
-        else:
-            ink = cv2.dilate(ink, _K3)
-    down = cv2.resize(ink * 255, (w, h), interpolation=cv2.INTER_AREA)
-    return np.where(down >= 110, np.uint8(0), np.uint8(255))
-
-
-def despeckle(binary: np.ndarray, min_area: int) -> np.ndarray:
-    """Remove isolated ink blobs smaller than min_area pixels."""
-    if min_area <= 1:
-        return binary
-    ink = (binary < 128).astype(np.uint8)
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(ink, connectivity=8)
-    if n <= 1:
-        return binary
-    keep = np.zeros(n, bool)
-    keep[1:] = stats[1:, cv2.CC_STAT_AREA] >= min_area
-    return np.where(keep[labels], np.uint8(0), np.uint8(255))
 
 
 _K3 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
@@ -540,37 +498,44 @@ def handle_lines(img: np.ndarray, gray_u8: np.ndarray, mode: str, blur_px: float
     return np.clip(out, 0, 255).astype(np.uint8), (lines if mode == "thin" else []), len(lines)
 
 
-def draw_rule_lines(out: np.ndarray, lines: list, f: float, binary: bool = False,
-                    paper_level: float = 255.0) -> np.ndarray:
-    """Redraw notebook lines thin, straight-or-smooth, all with the same width and lightness,
-    underneath the handwriting (ink crossing a line stays on top)."""
+SOFT_LINE_CONTRAST = 38.0       # Vivid Color / Grayscale: lines this many levels below the paper
+
+
+def draw_rule_lines(out: np.ndarray, lines: list, f: float, paper_level: float = 255.0,
+                    soft: bool = False) -> np.ndarray:
+    """Redraw notebook lines straight, all with the same width and lightness, underneath the
+    handwriting (ink crossing a line stays on top).
+
+    ``soft`` (Vivid Color, Grayscale): a one-pixel hairline, light and without a colour
+    boost, so the grid stays in the background and the handwriting stands out. Otherwise
+    (Natural Color) the lines keep a tone close to the printed grid and a slightly richer hue.
+    """
     if not lines:
         return out
-    thickness = max(1, int(round(1.0 * f)))           # ~0.15 mm on A4, identical for every line
-    line_type = cv2.LINE_8 if (binary or thickness == 1) else cv2.LINE_AA
+    thickness = 1 if soft else max(1, int(round(1.0 * f)))   # ~0.15 mm on A4, same for every line
+    line_type = cv2.LINE_8 if thickness == 1 else cv2.LINE_AA
     shift = 4
     layer = np.full(out.shape, 255, np.uint8)
     if out.ndim == 2:
         tones = [float(np.mean(ln["color"])) for ln in lines]
-        tone = 0 if binary else int(np.clip(np.median(tones), 150, min(190, paper_level - 35)))
+        if soft:
+            tone = int(round(paper_level - SOFT_LINE_CONTRAST))
+        else:
+            tone = int(np.clip(np.median(tones), 150, min(190, paper_level - 35)))
         for ln in lines:
             pts = np.rint(_line_points(ln) * (1 << shift)).astype(np.int32).reshape(-1, 1, 2)
             cv2.polylines(layer, [pts], False, tone, thickness, line_type, shift)
-        if binary:
-            # In black & white a line is as dark as the ink: stop it just short of the
-            # handwriting (as if it ran behind the writing) so letters stay readable.
-            gap = 2 * max(1, int(round(1.5 * f))) + 1
-            near_ink = cv2.dilate((out < 128).astype(np.uint8),
-                                  cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (gap, gap))) > 0
-            layer[near_ink] = 255
     else:
         cols = np.array([ln["color"] if np.size(ln["color"]) == 3 else np.repeat(np.mean(ln["color"]), 3)
                          for ln in lines], np.float32)
         lab = cv2.cvtColor(np.clip(cols, 0, 255).astype(np.uint8).reshape(-1, 1, 3), cv2.COLOR_BGR2LAB)
         lab = lab.reshape(-1, 3).astype(np.float32)
-        target = float(np.clip(np.median(lab[:, 0]), 150, min(190, paper_level - 35)))
+        if soft:
+            target, chroma = paper_level - SOFT_LINE_CONTRAST, 1.0
+        else:
+            target, chroma = float(np.clip(np.median(lab[:, 0]), 150, min(190, paper_level - 35))), 1.3
         lab[:, 0] = target                             # same lightness for every line ...
-        lab[:, 1:] = 128 + (lab[:, 1:] - 128) * 1.3    # ... each keeps its own (slightly richer) hue
+        lab[:, 1:] = 128 + (lab[:, 1:] - 128) * chroma  # ... each keeps its own hue
         bgr = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8).reshape(-1, 1, 3), cv2.COLOR_LAB2BGR).reshape(-1, 3)
         for ln, c in zip(lines, bgr):
             pts = np.rint(_line_points(ln) * (1 << shift)).astype(np.int32).reshape(-1, 1, 2)
@@ -602,8 +567,8 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False, bl
 
     ``blur_px`` is the camera blur in pixels of ``page_bgr`` (about one capture pixel times
     the warp's upsampling); it sets how far letter separation looks for a stroke's core.
-    ``proxy=True`` is the optimiser's fast path on a small copy: no line handling, no
-    supersampled binarisation, no stroke-weight change.
+    ``proxy=True`` is the optimiser's fast path on a small copy: no line handling and no
+    stroke-weight change.
     """
     h, w = page_bgr.shape[:2]
     f = max(h, w) / REF_LONG                      # spatial scale factor
@@ -619,7 +584,7 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False, bl
     sigma = p.unsharp_sigma * f
     if p.profile in ("color", "natural"):
         if p.profile == "color":
-            # Magic Color: per-channel reflectance -> white paper, vivid ink.
+            # Vivid Color: per-channel reflectance -> white paper, vivid ink.
             chans = cv2.split(page_bgr)
             fields = [estimate_illumination(c) for c in chans]
             R = cv2.merge([divide_illumination(c, fl, p.illum_strength) for c, fl in zip(chans, fields)])
@@ -662,14 +627,14 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False, bl
             hsv = cv2.cvtColor(out, cv2.COLOR_BGR2HSV).astype(np.float32)
             hsv[:, :, 1] = np.clip(hsv[:, :, 1] * p.saturation, 0, 255)
             out = cv2.cvtColor(hsv.astype(np.uint8), cv2.COLOR_HSV2BGR)
-            # "Magic colour": near-white, unsaturated pixels become pure paper white.
+            # Near-white, unsaturated pixels become pure paper white.
             S, V = hsv[:, :, 1], hsv[:, :, 2]
             t = smoothstep(215.0, 240.0, V) * (1.0 - smoothstep(25.0, 55.0, S))
             out = (out.astype(np.float32) + t[:, :, None] * (255.0 - out.astype(np.float32))).astype(np.uint8)
         else:
             paper_level = float(np.percentile(cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)[::4, ::4], 90))
         out = apply_brightness_contrast(out, p.brightness, p.contrast)
-        out = draw_rule_lines(out, lines, f, paper_level=paper_level)
+        out = draw_rule_lines(out, lines, f, paper_level=paper_level, soft=p.profile == "color")
         debug["illumination"] = field
         debug["reflectance"] = R
     else:
@@ -679,26 +644,15 @@ def enhance(page_bgr: np.ndarray, params: EnhanceParams, proxy: bool = False, bl
         R = percentile_stretch(R, p.black_pct, p.white_pct, p.white_margin).astype(np.uint8)
         if p.denoise_sigma > 0:
             R = cv2.bilateralFilter(R, 5, p.denoise_sigma, 3)
-        R, lines, n_lines = handle_lines(R, R, "remove" if (p.lines == "fade" and p.profile == "bw") else p.lines,
-                                         blur_px)
+        R, lines, n_lines = handle_lines(R, R, p.lines, blur_px)
         floor = contrast_floor(R)
-        if p.profile == "bw":
-            # Brightness/contrast act on the grey image *before* thresholding: afterwards they
-            # would turn black ink grey, the page would no longer be pure black/white, and the
-            # PDF would store it as a large lossy JPEG instead of a tiny lossless 1-bit image.
-            g = apply_brightness_contrast(R, p.brightness, p.contrast)
-            g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
-            out = binarize_strokes(g, radius, floor, p.ink_threshold, p.stroke_weight * f, supersample=not proxy)
-            out = despeckle(out, int(round(p.despeckle_area * f * f)))
-            out = draw_rule_lines(out, lines, f, binary=True)
-        else:
-            g = separate_strokes(R, radius, floor, 0.2 / max(p.separation, 0.25)) if p.separation > 0 else R
-            g = gamma_lut(g, p.gamma)
-            g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
-            g = unsharp_mask(g, sigma, p.unsharp_amount, p.unsharp_threshold)
-            out = adjust_stroke_weight(g, p.stroke_weight * f)
-            out = apply_brightness_contrast(out, p.brightness, p.contrast)
-            out = draw_rule_lines(out, lines, f)
+        g = separate_strokes(R, radius, floor, 0.2 / max(p.separation, 0.25)) if p.separation > 0 else R
+        g = gamma_lut(g, p.gamma)
+        g = ink_selective_clahe(g, p.clahe_clip, p.clahe_grid)
+        g = unsharp_mask(g, sigma, p.unsharp_amount, p.unsharp_threshold)
+        out = adjust_stroke_weight(g, p.stroke_weight * f)
+        out = apply_brightness_contrast(out, p.brightness, p.contrast)
+        out = draw_rule_lines(out, lines, f, soft=True)
         debug["illumination"] = field
         debug["reflectance"] = R
     debug["lines"] = n_lines

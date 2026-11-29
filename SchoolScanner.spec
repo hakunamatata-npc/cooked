@@ -8,6 +8,7 @@ ROOT = os.path.abspath(SPECPATH)
 
 datas = [
     (os.path.join(ROOT, "ui", "styles.qss"), "ui"),
+    (os.path.join(ROOT, "core", "models", "page_sr_x2.onnx"), os.path.join("core", "models")),
     (os.path.join(ROOT, "ui", "icon.png"), "ui"),
     (os.path.join(ROOT, "ui", "icon.ico"), "ui"),
 ]
