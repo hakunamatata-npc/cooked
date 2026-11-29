@@ -397,14 +397,15 @@ def test_super_resolution(save_dir):
         return float(np.hypot(gx, gy)[cv2.Canny(hi, 60, 140) > 0].mean())
 
     check("network output has the right size", net.shape == hi.shape and info["method"] == "network x2", f"{info}")
-    check("network beats cubic interpolation", psnr(net) > psnr(cub) + 1.0,
+    check("network beats cubic interpolation", psnr(net) > psnr(cub) + 3.0,
           f"PSNR {psnr(net):.2f} dB vs cubic {psnr(cub):.2f} dB")
-    check("stroke edges sharper than cubic", edge(net) > 1.15 * edge(cub),
+    check("stroke edges sharper than cubic", edge(net) > 1.5 * edge(cub),
           f"edge gradient {edge(net):.0f} vs cubic {edge(cub):.0f}, original {edge(hi):.0f}")
     check("enhancer is fast", ms < 1500, f"{ms:.0f} ms for {lo.shape[1]}x{lo.shape[0]} -> {net.shape[1]}x{net.shape[0]}")
-    # strips are seamless: shifting the input by a few rows gives the same pixels
+    # strips are seamless: shifting the input by a few rows moves every strip boundary, yet
+    # (away from the image's own top and bottom edge) gives the same pixels
     shifted, _ = sr.upscale(lo[7:])
-    seam = float(np.abs(shifted.astype(np.int16) - net[14:].astype(np.int16)).max())
+    seam = float(np.abs(shifted[40:-40].astype(np.int16) - net[14:][40:-40].astype(np.int16)).max())
     check("no seams between processing strips", seam <= 2, f"max difference {seam:.0f} levels")
     col = cv2.cvtColor(synthetic.apply_lighting(page, seed=12, noise=0), cv2.COLOR_BGR2HSV)
     col[:, :, 1] = np.clip(col[:, :, 1].astype(np.int16) + 90, 0, 255).astype(np.uint8)
@@ -416,7 +417,7 @@ def test_super_resolution(save_dir):
           f"hue {hue_in:.0f} -> {hue_out:.0f}")
     # automatic, no settings: a webcam-sized page is enhanced inside the normal pipeline
     scene, _ = synthetic.make_scene(page, seed=12, shadow=False)
-    small = cv2.resize(scene, (1280, 720), interpolation=cv2.INTER_AREA)
+    small = cv2.resize(np.clip(scene, 0, 255).astype(np.uint8), (1280, 720), interpolation=cv2.INTER_AREA)
     pg = process_image(small, "auto")
     used = pg.warp_info.get("super_resolution", {}).get("method")
     check("webcam pages are enhanced automatically", used == "network x2" and pg.result.shape[0] > 1000,

@@ -21,7 +21,6 @@ from .photometric_engine import enhance
 
 CROP_MODES = ("auto", "manual", "off")
 AUTO_CONFIDENT = 0.25          # detector score above which Auto crops without asking
-SR_OUTPUT_BLUR_PX = 1.0        # stroke blur left after the super-resolution network (output pixels)
 _ids = itertools.count(1)
 
 
@@ -119,9 +118,9 @@ def estimate_skew_deg(gray: np.ndarray, max_deg: float = 6.0) -> float:
 
 
 def _super_resolved(info: dict, sr: dict) -> dict:
+    # blur_px stays at the camera's blur: letter separation searches each stroke's core
+    # within that radius, and measured end to end this keeps letter gaps clearest.
     info["super_resolution"] = sr
-    if sr.get("method") == "network x2":
-        info["blur_px"] = SR_OUTPUT_BLUR_PX         # the network removed most of the camera blur
     return info
 
 

@@ -75,7 +75,13 @@ def _upscale_lightness(y: np.ndarray, net) -> np.ndarray:
                           interpolation=cv2.INTER_CUBIC).astype(np.float32) / 255.0
         sr = (base + detail) * 255.0
         out[r0 * SCALE:r1 * SCALE] = sr[_PAD * SCALE:(_PAD + r1 - r0) * SCALE, _PAD * SCALE:(_PAD + w) * SCALE]
-    return np.clip(out, 0, 255)
+    # No bright halos: a pixel may not be lighter than the local paper (the lightest camera
+    # pixel within 3 px)
+    # (sharpening overshoot would draw a white ring around every letter on tinted paper).
+    # Darker is allowed - a thin stroke really is darker than the camera could resolve.
+    ceiling = cv2.resize(cv2.dilate(y, np.ones((7, 7), np.uint8)), (w * SCALE, h * SCALE),
+                         interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    return np.clip(np.minimum(out, ceiling), 0, 255)
 
 
 def upscale(img: np.ndarray, size: tuple[int, int] | None = None):
