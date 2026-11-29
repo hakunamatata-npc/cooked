@@ -12,13 +12,14 @@ import argparse
 import json
 import os
 import sys
+import threading
 import time
 import traceback
 
-from core.resources import error_log_path, resource_path  # noqa: F401  (resource_path re-exported)
+from core.resources import error_log_path, log_error, resource_path  # noqa: F401  (resource_path re-exported)
 
 APP_NAME = "SchoolScanner"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 
 def _fix_std_streams():
@@ -30,34 +31,77 @@ def _fix_std_streams():
 
 
 def write_error_log(text: str) -> str:
-    path = error_log_path()
+    return log_error(text, f"{APP_NAME} {APP_VERSION}")
+
+
+_DIALOG_REPEAT_S = 30.0                     # the same error pops up at most this often
+_dialog_state: dict = {"open": False, "shown": {}, "bridge": None}
+
+
+def _show_error_dialog(summary: str, path: str):
+    """Modal error dialog. GUI thread only, one at a time, each distinct error rate-limited.
+
+    A modal dialog runs a nested event loop, so an error that repeats (e.g. in a slot fed by
+    the camera at 30 fps) would otherwise open a new dialog inside the previous one, forever.
+    """
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    app = QApplication.instance()
+    now = time.monotonic()
+    # never pop a modal dialog while Qt is shutting down - it would hang the exit
+    if (_dialog_state["open"] or app is None or app.closingDown()
+            or now - _dialog_state["shown"].get(summary, -1e9) < _DIALOG_REPEAT_S
+            or not any(w.isVisible() for w in app.topLevelWidgets())):
+        return
+    _dialog_state["open"] = True
+    _dialog_state["shown"][summary] = now
     try:
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(f"\n--- {time.ctime()}  {APP_NAME} {APP_VERSION}\n{text}\n")
-    except OSError:
-        pass
-    return path
+        QMessageBox.critical(None, f"{APP_NAME} — something went wrong",
+                             f"An unexpected error occurred, but your scanned pages are still open.\n\n"
+                             f"{summary}\n\nDetails were saved to:\n{path}")
+    finally:
+        _dialog_state["open"] = False
+
+
+def _make_dialog_bridge():
+    """QObject living in the GUI thread: other threads ask it (via a queued signal) for a dialog."""
+    from PySide6.QtCore import QObject, Signal
+
+    class _DialogBridge(QObject):
+        request = Signal(str, str)
+
+        def __init__(self):
+            super().__init__()
+            self.request.connect(self._show)
+
+        def _show(self, summary: str, path: str):
+            _show_error_dialog(summary, path)
+
+    return _DialogBridge()
 
 
 def install_excepthook():
+    """Log every uncaught exception; show a friendly dialog for it on the GUI thread.
+
+    Call from the GUI (main) thread after the QApplication exists.
+    """
+    bridge = _dialog_state["bridge"] = _make_dialog_bridge()
+
     def hook(exc_type, exc, tb):
         text = "".join(traceback.format_exception(exc_type, exc, tb))
         path = write_error_log(text)
         if os.environ.get("SCHOOLSCANNER_NO_DIALOGS"):
             return                                   # headless smoke tests: log only, never block
         try:
-            from PySide6.QtWidgets import QApplication, QMessageBox
-            app = QApplication.instance()
-            # never pop a modal dialog while Qt is shutting down - it would hang the exit
-            if (app is not None and not app.closingDown()
-                    and any(w.isVisible() for w in app.topLevelWidgets())):
-                QMessageBox.critical(None, f"{APP_NAME} — something went wrong",
-                                     f"An unexpected error occurred, but your scanned pages are still open.\n\n"
-                                     f"{exc_type.__name__}: {exc}\n\nDetails were saved to:\n{path}")
+            summary = f"{exc_type.__name__}: {exc}"
+            if threading.current_thread() is threading.main_thread():
+                _show_error_dialog(summary, path)
+            else:                                    # Qt widgets must only be used on the GUI thread
+                bridge.request.emit(summary, path)
         except Exception:  # noqa: BLE001
             pass
 
     sys.excepthook = hook
+    threading.excepthook = lambda a: hook(a.exc_type, a.exc_value, a.exc_traceback)
 
 
 # --------------------------------------------------------------------------- self-tests
@@ -96,6 +140,12 @@ def run_selftest(out_dir: str) -> int:
         result["profile"] = page.decision.profile
         result["timings_ms"] = page.timings
 
+        # The resolution enhancer must load and run inside the packaged .exe (model file + cv2.dnn).
+        from core import super_resolution
+        small = cv2.resize(cv2.cvtColor(page_img, cv2.COLOR_BGR2GRAY), (310, 438), interpolation=cv2.INTER_AREA)
+        big, sr_info = super_resolution.upscale(small)
+        result["super_resolution"] = {**sr_info, "shape": list(big.shape)}
+
         color_img, _ = synthetic.render_page(seed=8, highlighter=True)
         imp = pipeline.process_image(np.clip(synthetic.make_scene(color_img, seed=8)[0], 0, 255).astype(np.uint8))
         pdf = pdf_exporter.export_pdf([page.final_image(), imp.final_image()],
@@ -104,7 +154,7 @@ def run_selftest(out_dir: str) -> int:
         result["pdf"] = pdf
         result["seconds"] = round(time.perf_counter() - t0, 2)
         ok = (page.detected and page.fusion_stats["kept"] >= 2 and pdf["pages"] == 2 and pdf["bytes"] > 1000
-              and rep.code == "ready")
+              and rep.code == "ready" and sr_info["method"] == "network x2" and big.shape == (876, 620))
         result["ok"] = bool(ok)
     except Exception:  # noqa: BLE001
         result["error"] = traceback.format_exc()
@@ -118,8 +168,8 @@ def run_gui(smoke_dir: str | None = None, no_camera: bool = False) -> int:
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 
-    install_excepthook()
     app = QApplication(sys.argv)
+    install_excepthook()
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)

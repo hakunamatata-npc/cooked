@@ -107,7 +107,7 @@ class CameraView(QWidget):
             p.setPen(QColor(255, 255, 255))
             if self._burst is not None:
                 i, n = self._burst
-                msg = f"Capturing burst  {i}/{n}\nHold still"
+                msg = f"Hold still  {i} of {n}"
                 w = target.width() * 0.5
                 bar_bg = QRectF(target.center().x() - w / 2, target.center().y() + 50, w, 10)
                 p.setPen(Qt.PenStyle.NoPen)

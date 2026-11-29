@@ -527,6 +527,14 @@ def estimate_aspect_ratio(quad: np.ndarray, img_shape, default_focal: float | No
     return math.sqrt(num / den), f
 
 
+CAPTURE_BLUR_PX = 1.0          # lens + demosaic + MJPG blur of a webcam frame, in camera pixels
+
+
+def capture_blur_px(upsample: float) -> float:
+    """Blur (Gaussian sigma) in output pixels after the page is resampled by ``upsample``."""
+    return round(float(max(0.8, CAPTURE_BLUR_PX * upsample)), 3)
+
+
 def compute_output_size(quad: np.ndarray, img_shape, max_long: int = 2400, snap: bool = True):
     tl, tr, br, bl = quad
     w_m = max(np.linalg.norm(tr - tl), np.linalg.norm(br - bl))
@@ -550,14 +558,23 @@ def compute_output_size(quad: np.ndarray, img_shape, max_long: int = 2400, snap:
         out_w, out_h = long_side, int(round(long_side / ratio))
     else:
         out_h, out_w = long_side, int(round(long_side * ratio))
+    upsample = long_side / max(w_m, h_m, 1e-6)
     return (out_w, out_h), {"aspect": round(ratio, 4), "aspect_method": method, "snapped": snapped,
-                            "focal_px": None if focal is None else round(float(focal), 1), "cut_off": cut}
+                            "focal_px": None if focal is None else round(float(focal), 1), "cut_off": cut,
+                            "upsample": round(float(upsample), 3), "blur_px": capture_blur_px(upsample)}
 
 
-def warp_document(img: np.ndarray, quad: np.ndarray, max_long: int = 2400, trim: float = 0.012):
-    """Inverse-projection: map the page quad onto a flat rectangle. Returns (page, info)."""
+def warp_document(img: np.ndarray, quad: np.ndarray, max_long: int = 2400, trim: float = 0.012,
+                  sample_scale: float = 1.0):
+    """Inverse-projection: map the page quad onto a flat rectangle. Returns (page, info).
+
+    ``sample_scale`` < 1 samples the page at that fraction of the output size (the pipeline
+    flattens at native resolution and lets the super-resolution network enlarge it).
+    """
     quad = order_corners(quad)
     (out_w, out_h), info = compute_output_size(quad, img.shape, max_long=max_long)
+    if sample_scale != 1.0:
+        out_w, out_h = max(8, int(round(out_w * sample_scale))), max(8, int(round(out_h * sample_scale)))
     dst = np.float32([[0, 0], [out_w - 1, 0], [out_w - 1, out_h - 1], [0, out_h - 1]])
     H = cv2.getPerspectiveTransform(quad, dst)
     page = cv2.warpPerspective(img, H, (out_w, out_h), flags=cv2.INTER_CUBIC,
@@ -613,7 +630,8 @@ def resize_full_frame(img: np.ndarray, max_long: int = 2400):
     s = max(s, 1400.0 / max(h, w)) if max(h, w) < 1400 else s
     out = cv2.resize(img, (round(w * s), round(h * s)), interpolation=cv2.INTER_CUBIC if s > 1 else cv2.INTER_AREA)
     return out, {"aspect": round(w / float(h), 4), "aspect_method": "full-frame", "snapped": None,
-                 "focal_px": None, "cut_off": False, "size": [int(out.shape[1]), int(out.shape[0])]}
+                 "focal_px": None, "cut_off": False, "size": [int(out.shape[1]), int(out.shape[0])],
+                 "upsample": round(float(s), 3), "blur_px": capture_blur_px(s)}
 
 
 def trim_border(img: np.ndarray, frac: float = 0.012) -> np.ndarray:

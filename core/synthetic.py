@@ -267,3 +267,22 @@ def apply_lighting(page: np.ndarray, seed: int = 0, noise: float = 3.0):
     illum *= 1.0 - 0.4 * cv2.GaussianBlur(sh, (0, 0), 40)
     out = page.astype(np.float32) * illum[:, :, None] + rng.normal(0, noise, page.shape).astype(np.float32)
     return np.clip(out, 0, 255).astype(np.uint8)
+
+
+def webcam_view(page: np.ndarray, page_px: int = 620, blur: float = 1.1, jpeg_quality: int = 60, seed: int = 0):
+    """How a 720p webcam sees a flat page: ~620 px tall, lens blur, MJPG artefacts and noise,
+    then resampled back to the page size the way the inverse-projection warp upsamples it.
+    Returns (image, upsample factor)."""
+    H, W = page.shape[:2]
+    s = page_px / float(H)
+    small = cv2.resize(page, (round(W * s), page_px), interpolation=cv2.INTER_AREA).astype(np.float32)
+    small = cv2.GaussianBlur(small, (0, 0), blur) + np.random.default_rng(seed).normal(0, 4, small.shape)
+    _, enc = cv2.imencode(".jpg", np.clip(small, 0, 255).astype(np.uint8), [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality])
+    small = cv2.imdecode(enc, cv2.IMREAD_COLOR)
+    return cv2.resize(small, (W, H), interpolation=cv2.INTER_CUBIC), H / float(page_px)
+
+
+def tint_paper(page: np.ndarray, paper_bgr=(196, 228, 242)) -> np.ndarray:
+    """Recolour the white paper of a rendered page (e.g. cream / recycled paper), ink unchanged."""
+    f = page.astype(np.float32) / 255.0
+    return np.clip(f * np.asarray(paper_bgr, np.float32), 0, 255).astype(np.uint8)

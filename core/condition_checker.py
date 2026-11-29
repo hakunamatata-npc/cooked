@@ -21,14 +21,14 @@ from .document_detector import A4_RATIO, estimate_tilt_deg, find_document_quad, 
 
 MESSAGES = {
     "no_page": ("Place the full page inside the frame against a contrasting surface.", "error"),
-    "too_small": ("Move camera closer—page is too small.", "warn"),
-    "cut_off": ("Pull back slightly—page edges are cut off.", "warn"),
-    "skew": ("Angle too steep—hold the camera flatter over the page.", "warn"),
-    "dark": ("Too dark—move closer to a lamp or window.", "warn"),
-    "glare": ("Glare detected—tilt the page slightly.", "warn"),
-    "shadow": ("Heavy shadow on page—shift your hand or laptop screen.", "warn"),
-    "motion": ("Hold still for a second...", "warn"),
-    "blur": ("Image looks blurry—hold steady or refocus.", "warn"),
+    "too_small": ("Move closer. The page is too small.", "warn"),
+    "cut_off": ("Move back a little. The page edges are cut off.", "warn"),
+    "skew": ("Hold the page flatter under the camera.", "warn"),
+    "dark": ("Too dark. Move closer to a lamp or a window.", "warn"),
+    "glare": ("Glare on the page. Tilt it slightly.", "warn"),
+    "shadow": ("Strong shadow on the page. Move your hand or the screen.", "warn"),
+    "motion": ("Hold still…", "warn"),
+    "blur": ("The picture is blurry. Hold steady.", "warn"),
     "ready": ("Ready to scan!", "ok"),
 }
 
@@ -121,7 +121,7 @@ class ConditionChecker:
         motion = float(cv2.absdiff(tiny, self.prev_tiny).mean()) if self.prev_tiny is not None \
             and self.prev_tiny.shape == tiny.shape else 0.0
         self.prev_tiny = tiny
-        m: dict = {"motion": round(motion, 2)}
+        m: dict = {"motion": round(motion, 2), "page_checks": self.page_checks}
 
         quad = None
         if self.page_checks:

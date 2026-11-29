@@ -3,7 +3,7 @@
 1. *Analyse* a small proxy of the cropped page: colour saturation of the white-balanced
    reflectance, ink density and ink reflectance (bold pen vs. faint graphite), illumination
    non-uniformity, sensor noise, stroke width and ruled/grid lines.
-2. *Decide* a profile (Magic Color / Pencil & Math Safe / Crisp B&W) with a reason.
+2. *Decide* a mode (Vivid Color, Natural Color or Grayscale) and give the reason.
 3. *Search*: evaluate a small grid of parameter candidates on the proxy and keep the one
    that maximises an ink/paper separation score without dirtying the paper or losing
    strokes. The winning parameters are resolution-independent and applied to the full page.
@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 import cv2
 import numpy as np
 
-from .imgutils import estimate_noise_sigma, odd, resize_long
+from .imgutils import estimate_noise_sigma, resize_long
 from .photometric_engine import REF_LONG, EnhanceParams, divide_illumination, enhance, estimate_illumination
 
 try:                                   # scipy is used for connected-line labelling
@@ -25,19 +25,25 @@ except Exception:                      # pragma: no cover - graceful degradation
     _ndi = None
 
 PROFILE_LABELS = {
-    "natural": "Natural Color (keeps all colours)",
-    "auto": "Auto-Optimal",
-    "color": "Magic Color",
-    "pencil": "Pencil & Math Safe",
-    "bw": "Crisp B&W",
-    "original": "Original (Cropped Only)",
+    "auto": "Auto",
+    "color": "Vivid Color",
+    "natural": "Natural Color",
+    "pencil": "Grayscale",
+    "original": "Original",
+}
+PROFILE_DESCRIPTIONS = {
+    "auto": "Chooses the best mode for each page",
+    "color": "Clean white paper with bright ink and highlights",
+    "natural": "Keeps the page's real colors and evens out the lighting",
+    "pencil": "Soft gray tones that keep faint pencil and math clear",
+    "original": "Cropped and straightened only, without enhancement",
 }
 
-# stroke: tenths of a pixel at the reference size (-10 = thinner strokes that separate
-# letters merged by blur, tuned on real webcam handwriting; hairlines are protected)
-# lines: keep | fade | remove   fingers: replace hands/fingers with blank paper
+# stroke: tenths of a pixel at the reference size (-6 = "slightly thinner" default)
+# lines: thin (redrawn thin and even) | fade | remove | keep  (ruled/grid lines of the notebook)
+# ai: offline handwriting enhancer strength (%)   fingers: replace hands/fingers with blank paper
 DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100,
-                     "ai": 100, "stroke": -10, "lines": "fade", "fingers": True}
+                     "ai": 100, "stroke": -6, "lines": "thin", "fingers": True}
 
 
 @dataclass
@@ -131,15 +137,12 @@ def analyze_content(page_bgr: np.ndarray, work_long: int = 640):
 # --------------------------------------------------------------------------- decision + search
 def _choose_profile(m: dict) -> tuple[str, str]:
     if m["color_ink_ratio"] > 0.25 or m["highlight_frac"] > 0.004 or (m["hues"] >= 2 and m["color_ink_ratio"] > 0.08):
-        return "color", (f"coloured content detected (colour-ink {m['color_ink_ratio']:.0%}, "
-                         f"highlighter {m['highlight_frac']:.1%}) - keeping colours on white paper")
+        return "color", "The page has colored ink or highlighting, so colors are kept on clean white paper."
     if m["ink_reflectance_median"] > 0.58 or m["strong_ink_ratio"] < 0.30:
-        return "pencil", (f"faint graphite / light strokes (median ink reflectance "
-                          f"{m['ink_reflectance_median']:.2f}) - preserving tones")
+        return "pencil", "The writing is light, so soft gray tones keep every stroke visible."
     if m["ruled_lines"] >= 4 or m["grid_lines"] >= 4:
-        return "pencil", f"ruled/grid paper ({m['ruled_lines']} lines) - soft tones keep lines light"
-    return "bw", (f"bold monochrome ink (strong-ink ratio {m['strong_ink_ratio']:.0%}) - "
-                  "crisp black & white")
+        return "pencil", "The page is ruled or squared, so the lines stay light behind the writing."
+    return "pencil", "Dark ink on plain paper, so gray tones give crisp, high-contrast writing."
 
 
 def _base_params(profile: str, m: dict) -> EnhanceParams:
@@ -153,15 +156,11 @@ def _base_params(profile: str, m: dict) -> EnhanceParams:
         profile=profile,
         illum_strength=1.0 if m["shadow_strength"] > 0.06 else 0.85,
         white_pct=float(np.clip(100.0 * (1.0 - m["ink_density"]) - 15.0, 40.0, 85.0)),
-        gamma=gamma if profile != "color" else float(np.clip(gamma, 1.0, 1.4)),
+        gamma=gamma if profile not in ("color", "natural") else float(np.clip(gamma, 1.0, 1.4 if profile == "color" else 1.25)),
         clahe_clip=clahe,
         denoise_sigma=float(np.clip(m["noise_sigma"] * 5.0, 8.0, 45.0)),
         unsharp_sigma=float(np.clip(stroke * 0.45, 0.8, 2.5)),
-        unsharp_amount={"pencil": 0.9, "bw": 0.7, "color": 0.6}.get(profile, 0.8),
-        sauvola_window=odd(float(np.clip(stroke * 9.0, 21, 91))),
-        sauvola_k=0.16 if ink_med > 0.55 else 0.24,
-        # Conservative: thin pencil strokes binarise into small fragments that must survive.
-        despeckle_area=float(np.clip(stroke * stroke * 0.5, 3, 16)),
+        unsharp_amount={"pencil": 0.9, "color": 0.6, "natural": 0.6}.get(profile, 0.8),
         saturation=1.25,
     )
 
@@ -172,12 +171,7 @@ def _candidates(base: EnhanceParams) -> list[EnhanceParams]:
         for dg in (-0.3, 0.0, 0.2):
             for dc in (-0.7, 0.0, 0.7):
                 out.append(base.copy(gamma=max(1.0, base.gamma + dg), clahe_clip=max(1.0, base.clahe_clip + dc)))
-    elif base.profile == "bw":
-        for dk in (-0.06, 0.0, 0.06):
-            for dg in (0.0, 0.3):
-                out.append(base.copy(sauvola_k=float(np.clip(base.sauvola_k + dk, 0.08, 0.45)),
-                                     gamma=base.gamma + dg))
-    elif base.profile == "color":
+    elif base.profile in ("color", "natural"):
         for c in (1.2, 1.8, 2.6):
             for dg in (0.0, 0.25):
                 out.append(base.copy(clahe_clip=c, gamma=base.gamma + dg))
@@ -188,14 +182,10 @@ def _candidates(base: EnhanceParams) -> list[EnhanceParams]:
 
 def _score(out: np.ndarray, aux: dict, profile: str) -> float:
     g = out if out.ndim == 2 else cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
-    ink, core, paper = aux["ink"], aux["ink_core"], aux["paper_far"]
+    ink, paper = aux["ink"], aux["paper_far"]
     if ink.sum() < 50 or paper.sum() < 50:
         return 0.0
     gp = g[paper].astype(np.float32)
-    if profile == "bw":
-        recall = float((g[core] < 128).mean()) if core.any() else 0.0
-        fp = float((gp < 128).mean())
-        return 2.0 * recall - 20.0 * fp
     gi = g[ink].astype(np.float32)
     sep = (gp.mean() - gi.mean()) / (gp.std() + gi.std() + 1.0)
     dirt = float((gp < 215).mean())
@@ -203,30 +193,33 @@ def _score(out: np.ndarray, aux: dict, profile: str) -> float:
     return float(sep - 25.0 * dirt - 0.5 * crushed + gp.mean() / 255.0)
 
 
-def optimize(page_bgr: np.ndarray, force_profile: str | None = None) -> Decision:
-    """Analyse the page and return the best profile + tuned parameters."""
+def optimize(page_bgr: np.ndarray, force_profile: str | None = None, blur_px: float = 1.0) -> Decision:
+    """Analyse the page and return the best profile + tuned parameters.
+
+    ``blur_px`` is the camera blur in pixels of ``page_bgr`` (scaled down for the proxy)."""
     t0 = time.perf_counter()
     if force_profile == "original":
-        return Decision("original", EnhanceParams(profile="original"), {}, "cropped only (manual choice)",
-                        [], auto=False, elapsed_ms=0.0)
+        return Decision("original", EnhanceParams(profile="original"), {},
+                        "Cropped and straightened only, without enhancement.", [], auto=False, elapsed_ms=0.0)
     metrics, aux = analyze_content(page_bgr)
     if force_profile == "natural":
         params = EnhanceParams(profile="natural", illum_strength=1.0)
         return Decision("natural", params, metrics,
-                        "keeps every colour (paper, ink, highlighter, grid); measured-blur deconvolution "
-                        "+ AI letter enhancement on lightness only", [], auto=False,
+                        "Natural Color selected. Keeps the page's real colors; blur is measured and "
+                        "reversed, and the AI sharpens the handwriting.", [], auto=False,
                         elapsed_ms=(time.perf_counter() - t0) * 1000.0)
-    if force_profile in ("color", "pencil", "bw"):
-        profile, reason, auto = force_profile, f"{PROFILE_LABELS[force_profile]} (manual choice, auto-tuned)", False
+    if force_profile in ("color", "pencil"):
+        profile, auto = force_profile, False
+        reason = f"{PROFILE_LABELS[force_profile]} selected. Settings are tuned to this page."
     else:
         (profile, reason), auto = _choose_profile(metrics), True
     base = _base_params(profile, metrics)
     best, best_score, log = base, -1e9, []
+    proxy_blur = blur_px * aux["small"].shape[0] / float(page_bgr.shape[0])
     for cand in _candidates(base):
-        out, _ = enhance(aux["small"], cand, proxy=True)
+        out, _ = enhance(aux["small"], cand, proxy=True, blur_px=proxy_blur)
         sc = _score(out, aux, profile)
-        log.append({"gamma": round(cand.gamma, 2), "clahe": round(cand.clahe_clip, 2),
-                    "k": round(cand.sauvola_k, 3), "score": round(sc, 3)})
+        log.append({"gamma": round(cand.gamma, 2), "clahe": round(cand.clahe_clip, 2), "score": round(sc, 3)})
         if sc > best_score:
             best, best_score = cand, sc
     return Decision(profile, best, metrics, reason, log, auto=auto,

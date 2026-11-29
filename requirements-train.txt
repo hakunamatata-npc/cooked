@@ -1,6 +1,12 @@
-# Only needed to (re)train the AI ink enhancer: python tools/train_ink_net.py
-# The app and the .exe do NOT need these - they run models/ink_enhancer.onnx with OpenCV.
--r requirements.txt
---extra-index-url https://download.pytorch.org/whl/cpu
-torch
-onnx
+# Only needed to retrain the models; the app and the .exe do NOT need these
+# (they run the exported ONNX models with OpenCV).
+#
+# AI handwriting enhancer (models/ink_enhancer.onnx):  python tools/train_ink_net.py
+#   pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu torch onnx
+#
+# Resolution enhancer (core/models/page_sr_x2.onnx):   python tools/train_super_resolution.py
+jax[cpu]==0.12.1
+optax==0.2.9
+onnx==1.23.2
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
