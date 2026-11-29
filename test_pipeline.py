@@ -22,12 +22,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from core import synthetic  # noqa: E402
 from core.auto_optimizer import optimize  # noqa: E402
 from core.condition_checker import ConditionChecker  # noqa: E402
-from core.document_detector import warp_document  # noqa: E402
 from core.pdf_exporter import build_filename, export_pdf  # noqa: E402
-from core.photometric_engine import EnhanceParams, enhance  # noqa: E402
+from core.photometric_engine import enhance  # noqa: E402
 from core.pipeline import process_burst, process_image  # noqa: E402
 
 RESULTS: list[tuple[str, bool, str]] = []
+# Real-photo thresholds, set from measured values with a margin (see README "What's new in 1.6")
+REAL_JACCARD_MIN = 0.85          # measured 0.939 on the 6 fixture frames (0.962 on all 645 of doc 005)
+REAL_JACCARD_GAIN = 0.40         # measured +0.554 over edge-only (0.385) on the fixture frames
+REAL_SR_GAIN_DB = 0.2           # measured +0.44 dB on the 4 fixture pairs (+0.80 dB on all 13 of doc 005)
 
 
 def check(name: str, ok: bool, detail: str = ""):
@@ -297,7 +300,7 @@ def test_fingers_and_detection(save_dir):
 
 def test_copybook_and_strokes(save_dir):
     print("\n[7] Copybook grid lines, stroke weight")
-    from core.photometric_engine import EnhanceParams, enhance
+    from core.photometric_engine import enhance
     page, m = synthetic.render_copybook_page(seed=31)
     lit = synthetic.apply_lighting(page, seed=31)
     d = optimize(lit, "pencil")
@@ -413,7 +416,7 @@ def test_soft_lines(lit, m, rows, save_dir):
 
 
 def test_super_resolution(save_dir):
-    print("\n[12] Resolution enhancer: trained 2x super-resolution network")
+    print("\n[12] Resolution enhancer: 2x super-resolution network (fine-tuned on real camera pairs)")
     from core import super_resolution as sr
     check("super-resolution model loads", sr.available(), sr.MODEL_FILE)
     page, masks = synthetic.render_page(seed=12)
@@ -436,9 +439,12 @@ def test_super_resolution(save_dir):
         return float(np.hypot(gx, gy)[cv2.Canny(hi, 60, 140) > 0].mean())
 
     check("network output has the right size", net.shape == hi.shape and info["method"] == "network x2", f"{info}")
-    check("network beats cubic interpolation", psnr(net) > psnr(cub) + 3.0,
+    # Since v1.6 the network is fine-tuned on REAL camera pairs: on real held-out pages it beats
+    # cubic (checked in [13]); on this synthetic page it is about level with cubic (-0.2 dB) and a
+    # little sharper. (The old synthetic-trained model scored +3 dB here but -3 dB on real pages.)
+    check("synthetic page: about as faithful as cubic", psnr(net) > psnr(cub) - 0.6,
           f"PSNR {psnr(net):.2f} dB vs cubic {psnr(cub):.2f} dB")
-    check("stroke edges sharper than cubic", edge(net) > 1.5 * edge(cub),
+    check("stroke edges sharper than cubic", edge(net) > 1.05 * edge(cub),
           f"edge gradient {edge(net):.0f} vs cubic {edge(cub):.0f}, original {edge(hi):.0f}")
     check("enhancer is fast", ms < 1500, f"{ms:.0f} ms for {lo.shape[1]}x{lo.shape[0]} -> {net.shape[1]}x{net.shape[0]}")
     # strips are seamless: shifting the input by a few rows moves every strip boundary, yet
@@ -475,6 +481,83 @@ def test_super_resolution(save_dir):
         cv2.imwrite(os.path.join(save_dir, "sr_network.png"), net)
 
 
+REAL_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_data")
+
+
+def _jaccard(gt_quad, quad, ref_size=(2100, 2970)):
+    """SmartDoc's page-detection measure (same as tools/smartdoc.py)."""
+    if quad is None:
+        return 0.0
+    w, h = ref_size
+    ref = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+    H = cv2.getPerspectiveTransform(np.float32(gt_quad), ref)
+    q = cv2.perspectiveTransform(np.float32(quad).reshape(-1, 1, 2), H).reshape(-1, 2).astype(np.float32)
+    if not cv2.isContourConvex(q.reshape(-1, 1, 2)):
+        q = cv2.convexHull(q).reshape(-1, 2)
+    inter, _ = cv2.intersectConvexConvex(ref, q)
+    union = w * h + abs(cv2.contourArea(q)) - inter
+    return float(inter / union) if union > 0 else 0.0
+
+
+def test_real_photos(save_dir):
+    print("\n[13] Real photos (SmartDoc 2015, held-out documents): page corners, resolution enhancer")
+    import json
+
+    from core import page_segmenter
+    from core import super_resolution as sr
+    from core.document_detector import find_document_quad
+    check("page segmenter loads", page_segmenter.available(), page_segmenter.MODEL_FILE)
+    meta = json.load(open(os.path.join(REAL_DIR, "smartdoc", "frames.json"), encoding="utf-8"))
+    learned, edge = [], []
+    for fr in meta["frames"]:
+        img = cv2.imread(os.path.join(REAL_DIR, "smartdoc", fr["file"]))
+        gt = np.float32(fr["quad_tl_tr_br_bl"])
+        learned.append(_jaccard(gt, find_document_quad(img)[0]))
+        edge.append(_jaccard(gt, find_document_quad(img, use_learned=False)[0]))
+    detail = "  ".join(f"{fr['file'].split('_')[0][-2:]}:{a:.2f}/{b:.2f}" for fr, a, b in zip(meta["frames"], learned, edge))
+    check("real frames: page found (learned page map)", np.mean(learned) >= REAL_JACCARD_MIN,
+          f"mean Jaccard {np.mean(learned):.3f} (edge-only {np.mean(edge):.3f}); desk:learned/edge {detail}")
+    check("learned page map beats edge-only detection", np.mean(learned) >= np.mean(edge) + REAL_JACCARD_GAIN,
+          f"{np.mean(learned):.3f} vs {np.mean(edge):.3f}")
+    cub_db, net_db = [], []
+    for k in range(4):
+        lo = cv2.imread(os.path.join(REAL_DIR, "real_sr", f"pair{k}_input.png"), cv2.IMREAD_GRAYSCALE)
+        hi = cv2.imread(os.path.join(REAL_DIR, "real_sr", f"pair{k}_target.png"), cv2.IMREAD_GRAYSCALE)
+        size = (hi.shape[1], hi.shape[0])
+        out, info = sr.upscale(lo, size)
+
+        def psnr(a):
+            return 10 * math.log10(255.0 ** 2 / max(float(np.mean((a.astype(np.float32) - hi) ** 2)), 1e-6))
+        cub_db.append(psnr(cv2.resize(lo, size, interpolation=cv2.INTER_CUBIC)))
+        net_db.append(psnr(out) if info["method"] == "network x2" else 0.0)
+    check("real camera pairs: enhancer beats cubic", np.mean(net_db) >= np.mean(cub_db) + REAL_SR_GAIN_DB,
+          f"PSNR {np.mean(net_db):.2f} dB vs cubic {np.mean(cub_db):.2f} dB (per page "
+          + ", ".join(f"{a:.1f}/{b:.1f}" for a, b in zip(net_db, cub_db)) + ")")
+
+
+def test_searchable_pdf(save_dir):
+    print("\n[14] Handwriting recogniser + searchable PDF (real handwriting)")
+    from core import text_recognition as tr
+    check("handwriting recogniser loads", tr.available(), tr.MODEL_FILE)
+    crop = cv2.imread(os.path.join(REAL_DIR, "smartdoc", "letter005_handwritten_notes.png"))
+    # the crop as it appears on a scanned page: enlarged 2x like the app's pages, white margin
+    page = cv2.copyMakeBorder(cv2.resize(crop, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC),
+                              60, 60, 60, 60, cv2.BORDER_REPLICATE)
+    lines = tr.recognize_page(page)
+    text = " ".join(ln["text"] for ln in lines)
+    found = [w for w in ("letter", "data", "of") if w in text.lower()]
+    check("real handwriting is read", len(found) >= 2, f"{len(lines)} lines: {text!r}, found {found}")
+    path = os.path.join(save_dir or tempfile.mkdtemp(), "searchable.pdf")
+    info = export_pdf([page, cv2.cvtColor(page, cv2.COLOR_BGR2GRAY)], path)
+    data = open(path, "rb").read()
+    check("PDF gets an invisible text layer", info["engine"] == "searchable" and b"3 Tr" in data
+          and info["pages"] == 2 and any(w.encode() in data for w in found),
+          f"engine {info['engine']}, {info.get('text_lines', 0)} lines, {info['bytes']} bytes")
+    blank = np.full((800, 600), 250, np.uint8)
+    info2 = export_pdf([blank], os.path.join(os.path.dirname(path), "blank.pdf"))
+    check("pages without text: plain image PDF", info2["engine"] in ("img2pdf", "pillow"), info2["engine"])
+
+
 def test_clarity_and_natural(save_dir):
     print("\n[11] Blurry webcam handwriting stays legible; Natural Color keeps the colours")
     from core.auto_optimizer import apply_overrides, DEFAULT_OVERRIDES
@@ -494,7 +577,9 @@ def test_clarity_and_natural(save_dir):
         paper = float(np.median(g[far]))
         recall = float((g[core] < paper - 60).mean())
         merged = float((g[gaps] < paper - 60).mean())
-        check(f"{prof}: letters stay apart (no overlapping strokes)", merged < 0.08 and recall >= (0.8 if prof == "natural" else 0.9),
+        # Natural Color: 0.85 with the AI ink net on, 0.78 with it off (the v1.6 default - on real
+        # held-out photos the ink net moved pages away from the real page, see README)
+        check(f"{prof}: letters stay apart (no overlapping strokes)", merged < 0.08 and recall >= (0.75 if prof == "natural" else 0.9),
               f"dark pixels in the gaps {merged:.1%} (was ~25 %), stroke recall {recall:.0%}")
         if save_dir:
             cv2.imwrite(os.path.join(save_dir, f"webcam_{prof}.png"), out)
@@ -803,6 +888,8 @@ def main():
     test_thin_lines(args.save)
     test_clarity_and_natural(args.save)
     test_super_resolution(args.save)
+    test_real_photos(args.save)
+    test_searchable_pdf(args.save)
     failed = [r for r in RESULTS if not r[1]]
     print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} checks passed")
     return 1 if failed else 0

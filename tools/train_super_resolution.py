@@ -256,6 +256,10 @@ def psnr(a, b) -> float:
     return 10 * math.log10(255.0 ** 2 / max(mse, 1e-10))
 
 
+REAL_DOC = ("ScanIn page super-resolution x2 (FSRCNN-style residual), fine-tuned on real camera pairs: "
+            "SmartDoc 2015 Challenge 1 videos (CC BY 4.0, Chazalon et al., ICDAR 2015), far view -> fused closer views")
+
+
 def load_real_pairs(path):
     """Real camera pairs from tools/real_sr_pairs.py: lists of (input page, 2x target page)."""
     z = np.load(path)
@@ -339,7 +343,10 @@ def train(args):
     np_params = [{k: np.asarray(v) for k, v in p.items()} for p in params]
     v_bic, v_net = evaluate(np_params, vhr, vlr)
     print(f"validation PSNR: bicubic {v_bic:.2f} dB -> network {v_net:.2f} dB (+{v_net - v_bic:.2f})", flush=True)
-    export_onnx(np_params, args.out)
+    if args.real_pairs:
+        export_onnx(np_params, args.out, REAL_DOC)
+    else:
+        export_onnx(np_params, args.out)
     print(f"wrote {args.out} ({os.path.getsize(args.out) / 1024:.0f} KB) in {time.time() - t0:.0f} s", flush=True)
 
 
@@ -369,7 +376,7 @@ def evaluate(params, vhr, vlr):
     return float(np.mean(b)), float(np.mean(n))
 
 
-def export_onnx(params, path: str):
+def export_onnx(params, path: str, doc: str = "ScanIn page super-resolution x2 (FSRCNN-style residual), trained on homework pages"):
     """Conv/Relu graph, NCHW, any input size: (1,1,H,W) lightness in [-0.5,0.5] ->
     (1,4,H,W) sub-pixel residuals (the app adds them to a bicubic upscale)."""
     import onnx
@@ -392,7 +399,7 @@ def export_onnx(params, path: str):
                                                              [1, SCALE * SCALE, "H", "W"])], inits)
     model = helper.make_model(graph, producer_name="ScanIn", opset_imports=[helper.make_opsetid("", 13)])
     model.ir_version = 8
-    model.doc_string = "ScanIn page super-resolution x2 (FSRCNN-style residual), trained on homework pages"
+    model.doc_string = doc
     onnx.checker.check_model(model)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     onnx.save(model, path)

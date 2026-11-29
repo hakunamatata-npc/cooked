@@ -41,9 +41,11 @@ PROFILE_DESCRIPTIONS = {
 
 # stroke: tenths of a pixel at the reference size (-6 = "slightly thinner" default)
 # lines: thin (redrawn thin and even) | fade | remove | keep  (ruled/grid lines of the notebook)
-# ai: offline handwriting enhancer strength (%)   fingers: replace hands/fingers with blank paper
+# ai: offline handwriting enhancer strength (%), off by default since v1.6: on real held-out
+#     photos (SmartDoc doc 005) it moved every page further from the real page (README)
+# fingers: replace hands/fingers with blank paper
 DEFAULT_OVERRIDES = {"brightness": 0, "contrast": 0, "sharpness": 100, "shadow": 100,
-                     "ai": 100, "stroke": -6, "lines": "thin", "fingers": True}
+                     "ai": 0, "stroke": -6, "lines": "thin", "fingers": True}
 
 
 @dataclass

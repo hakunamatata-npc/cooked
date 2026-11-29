@@ -182,7 +182,7 @@ class TelemetryPanel(QScrollArea):
             parts.append(f"Resolution: {sr['method']} in {sr.get('ms', 0):.0f} ms")
         if ai.get("ai") == "ink-net":
             parts.append(f"Handwriting: InkNet on {ai['ai_res'][0]}×{ai['ai_res'][1]} px in {ai['ai_ms']:.0f} ms "
-                         f"· strength {page.overrides.get('ai', 100)} %")
+                         f"· strength {page.overrides.get('ai', 0)} %")
         else:
             parts.append(f"Handwriting: {ai.get('ai', 'off')}")
         if page.blur_sigma is not None:

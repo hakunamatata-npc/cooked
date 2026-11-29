@@ -41,12 +41,17 @@ from .imgutils import odd, to_gray
 A4_RATIO = 1.0 / math.sqrt(2.0)      # width / height of a portrait A4 sheet
 LETTER_RATIO = 8.5 / 11.0
 MIN_CONFIDENCE = 0.06
-# Combining classical edge evidence with the learned page map (tuned on held-out real frames):
+# Combining classical edge evidence with the learned page map (tuned with tools/tune_page_detector.py
+# on real SmartDoc validation frames, document 004 - never on the test document 005):
 # score = SEG_SCALE * page_iou ** SEG_POW * (SEG_FLOOR + (1 - SEG_FLOOR) * min(1, edge_score / SEG_EDGE_REF))
 SEG_SCALE = 0.6
-SEG_POW = 4.0
+SEG_POW = 2.0
 SEG_FLOOR = 0.35
-SEG_EDGE_REF = 0.25
+SEG_EDGE_REF = 0.5
+# The page map is used only when it sees a page somewhere (peak probability above this). The
+# network was trained on well-lit real frames; on a very dark frame it sees nothing, and an empty
+# map must not veto what the edge evidence finds - the detector then works exactly as before v1.6.
+SEG_MIN_PEAK = 0.5
 _T_SAMPLES = np.linspace(0.06, 0.94, 32)
 
 
@@ -518,6 +523,8 @@ def find_document_quad(img: np.ndarray, fast: bool = False, work_width: int | No
     ww = work_width or (400 if fast else 900)
     ev = _Evidence(img, ww, fast)
     prob = page_segmenter.page_probability(img) if use_learned else None
+    if prob is not None and float(prob.max()) < SEG_MIN_PEAK:
+        prob = None                                    # the map sees no page: edge evidence only
     if prob is not None:
         ev.set_page_map(prob)
     hyps = _region_quads(ev, fast) + _line_quads(ev, max_lines=8 if fast else 14, max_quads=30 if fast else 160)

@@ -119,8 +119,9 @@ def run_selftest(out_dir: str) -> int:
         result["opencv"] = cv2.__version__
         result["scipy_ndimage"] = auto_optimizer._ndi is not None
         try:
-            import img2pdf  # noqa: F401
-            from PySide6 import QtWidgets  # noqa: F401
+            import importlib
+            for mod in ("img2pdf", "PySide6.QtWidgets"):
+                importlib.import_module(mod)
             result["img2pdf_pyside6"] = True
         except Exception as exc:  # noqa: BLE001
             result["img2pdf_pyside6"] = str(exc)
@@ -146,6 +147,15 @@ def run_selftest(out_dir: str) -> int:
         big, sr_info = super_resolution.upscale(small)
         result["super_resolution"] = {**sr_info, "shape": list(big.shape)}
 
+        # The v1.6 real-photo models must load inside the packaged .exe: page segmenter (corner
+        # detection on light/cluttered desks) and handwriting recogniser (searchable PDFs).
+        from core import page_segmenter, text_recognition
+        from core.document_detector import find_document_quad
+        result["page_segmenter"] = page_segmenter.available()
+        result["handwriting_recognizer"] = text_recognition.available()
+        quad, det = find_document_quad(np.clip(scene, 0, 255).astype(np.uint8))
+        result["learned_detection"] = {k: det.get(k) for k in ("method", "score", "page_iou")}
+
         color_img, _ = synthetic.render_page(seed=8, highlighter=True)
         imp = pipeline.process_image(np.clip(synthetic.make_scene(color_img, seed=8)[0], 0, 255).astype(np.uint8))
         pdf = pdf_exporter.export_pdf([page.final_image(), imp.final_image()],
@@ -153,8 +163,16 @@ def run_selftest(out_dir: str) -> int:
         cv2.imwrite(os.path.join(out_dir, "selftest_page.png"), page.final_image())
         result["pdf"] = pdf
         result["seconds"] = round(time.perf_counter() - t0, 2)
+        # searchable when text was found: the recogniser read lines and they went into the PDF
+        searchable = pdf["engine"] == "searchable" and pdf.get("text_lines", 0) > 0
+        if searchable:
+            with open(pdf["path"], "rb") as fh:
+                searchable = b"3 Tr" in fh.read()                 # invisible text render mode
+        result["searchable_pdf"] = searchable
         ok = (page.detected and page.fusion_stats["kept"] >= 2 and pdf["pages"] == 2 and pdf["bytes"] > 1000
-              and rep.code == "ready" and sr_info["method"] == "network x2" and big.shape == (876, 620))
+              and rep.code == "ready" and sr_info["method"] == "network x2" and big.shape == (876, 620)
+              and result["page_segmenter"] and result["handwriting_recognizer"] and quad is not None
+              and det.get("page_iou") is not None and searchable)
         result["ok"] = bool(ok)
     except Exception:  # noqa: BLE001
         result["error"] = traceback.format_exc()
@@ -164,7 +182,7 @@ def run_selftest(out_dir: str) -> int:
 
 
 def run_gui(smoke_dir: str | None = None, no_camera: bool = False) -> int:
-    from PySide6.QtCore import Qt, QTimer
+    from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
 

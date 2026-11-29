@@ -4,9 +4,12 @@
 # AI handwriting enhancer (models/ink_enhancer.onnx):  python tools/train_ink_net.py
 #   pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu torch onnx
 #
-# Resolution enhancer (core/models/page_sr_x2.onnx):   python tools/train_super_resolution.py
+# Resolution enhancer (core/models/page_sr_x2.onnx):   python tools/train_super_resolution.py --real-pairs ...
+# Page segmenter (core/models/page_segmenter.onnx):    python tools/train_page_segmenter.py --smartdoc ...
+# Handwriting recogniser (core/models/handwriting_ctc.onnx): python tools/train_text_recognizer.py --data ...
 jax[cpu]==0.12.1
 optax==0.2.9
 onnx==1.23.2
 opencv-python-headless==5.1.0.95
 numpy==2.5.5
+pyarrow==26.0.1
