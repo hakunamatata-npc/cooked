@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 # Builds BOTH outputs from one analysis:
-#   dist/SchoolScanner/SchoolScanner.exe   fast-launch portable folder (onedir)
-#   dist/SchoolScanner_Standalone.exe      single self-extracting file (onefile)
+#   dist/ScanIn/ScanIn.exe   fast-launch portable folder (onedir)
+#   dist/ScanIn_Standalone.exe      single self-extracting file (onefile)
 import os
 
 ROOT = os.path.abspath(SPECPATH)
@@ -40,8 +40,8 @@ icon = os.path.join(ROOT, "ui", "icon.ico")
 version_kw = dict(console=False, disable_windowed_traceback=False, icon=icon, upx=False,
                   version=os.path.join(ROOT, "version_info.txt"), uac_admin=False)
 
-exe_dir = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SchoolScanner", **version_kw)
-coll = COLLECT(exe_dir, a.binaries, a.datas, strip=False, upx=False, name="SchoolScanner")
+exe_dir = EXE(pyz, a.scripts, [], exclude_binaries=True, name="ScanIn", **version_kw)
+coll = COLLECT(exe_dir, a.binaries, a.datas, strip=False, upx=False, name="ScanIn")
 
-exe_one = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="SchoolScanner_Standalone",
+exe_one = EXE(pyz, a.scripts, a.binaries, a.datas, [], name="ScanIn_Standalone",
               runtime_tmpdir=None, **version_kw)

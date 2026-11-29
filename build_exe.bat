@@ -1,6 +1,6 @@
 @echo off
 rem ======================================================================
-rem  SchoolScanner reproducible Windows build
+rem  ScanIn reproducible Windows build
 rem   1. venv + pinned deps   2. icon   3. headless pipeline tests
 rem   4. PyInstaller (onedir + onefile)   5. run self-test inside both .exe
 rem ======================================================================
@@ -31,15 +31,15 @@ echo [3/5] Running headless pipeline and UI tests...
 "%PY%" test_ui.py || goto :fail
 
 echo [4/5] Building executables with PyInstaller...
-"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN --distpath "%DISTDIR%" SchoolScanner.spec || goto :fail
+"%PY%" -m PyInstaller --noconfirm --clean --log-level WARN --distpath "%DISTDIR%" ScanIn.spec || goto :fail
 
 rem Optional code signing (the real fix for SmartScreen / Smart App Control blocks).
 rem   set SIGN_ARGS=/fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /a
 rem   (or /f cert.pfx /p password, or your Trusted Signing dlib arguments)
 if defined SIGN_ARGS (
     echo Signing executables...
-    signtool sign %SIGN_ARGS% "%DISTDIR%\SchoolScanner\SchoolScanner.exe" || goto :fail
-    signtool sign %SIGN_ARGS% "%DISTDIR%\SchoolScanner_Standalone.exe" || goto :fail
+    signtool sign %SIGN_ARGS% "%DISTDIR%\ScanIn\ScanIn.exe" || goto :fail
+    signtool sign %SIGN_ARGS% "%DISTDIR%\ScanIn_Standalone.exe" || goto :fail
 )
 
 :verify
@@ -49,24 +49,24 @@ rem for the bundled DLLs (the same advice applies to where users unzip the folde
 rem robocopy (unlike xcopy) copes with long source paths; exit codes < 8 mean success.
 set "VERIFY=%TEMP%\ssverify"
 if exist "%VERIFY%" rmdir /s /q "%VERIFY%"
-robocopy "%DISTDIR%\SchoolScanner" "%VERIFY%\SchoolScanner" /E /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%DISTDIR%\ScanIn" "%VERIFY%\ScanIn" /E /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
-robocopy "%DISTDIR%" "%VERIFY%" "SchoolScanner_Standalone.exe" /NFL /NDL /NJH /NJS /NP >nul
+robocopy "%DISTDIR%" "%VERIFY%" "ScanIn_Standalone.exe" /NFL /NDL /NJH /NJS /NP >nul
 if errorlevel 8 goto :fail
-start "" /wait "%VERIFY%\SchoolScanner\SchoolScanner.exe" --selftest "%VERIFY%\onedir"
+start "" /wait "%VERIFY%\ScanIn\ScanIn.exe" --selftest "%VERIFY%\onedir"
 if errorlevel 1 goto :fail_verify
 if not exist "%VERIFY%\onedir\selftest_scan.pdf" goto :fail_verify
-start "" /wait "%VERIFY%\SchoolScanner_Standalone.exe" --selftest "%VERIFY%\onefile"
+start "" /wait "%VERIFY%\ScanIn_Standalone.exe" --selftest "%VERIFY%\onefile"
 if errorlevel 1 goto :fail_verify
 if not exist "%VERIFY%\onefile\selftest_scan.pdf" goto :fail_verify
 rem Real window: demo pages, screenshot, clean close (fails if anything is logged as an error)
-start "" /wait "%VERIFY%\SchoolScanner_Standalone.exe" --smoke-gui "%VERIFY%\gui"
+start "" /wait "%VERIFY%\ScanIn_Standalone.exe" --smoke-gui "%VERIFY%\gui"
 if errorlevel 1 goto :fail_verify
 
 echo.
 echo BUILD OK
-echo   %DISTDIR%\SchoolScanner_Standalone.exe
-echo   %DISTDIR%\SchoolScanner\SchoolScanner.exe
+echo   %DISTDIR%\ScanIn_Standalone.exe
+echo   %DISTDIR%\ScanIn\ScanIn.exe
 exit /b 0
 
 :fail_verify

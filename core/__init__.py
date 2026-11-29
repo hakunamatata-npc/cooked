@@ -1,1 +1,1 @@
-"""Computer-vision core of SchoolScanner (no GUI dependencies except camera_manager)."""
+"""Computer-vision core of ScanIn (no GUI dependencies except camera_manager)."""

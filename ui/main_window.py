@@ -125,12 +125,28 @@ class Toast(QFrame):
 
 
 # --------------------------------------------------------------------------- main window
+def load_settings() -> QSettings:
+    """ScanIn's settings. The app used to be called SchoolScanner: on the first start after the
+    rename the old settings (student, subject, folder, crop mode, ...) are carried over once."""
+    s = QSettings("ScanIn", "ScanIn")
+    if not s.allKeys() and not s.value("migrated_from_schoolscanner", False, bool):
+        old = QSettings("SchoolScanner", "SchoolScanner")
+        old_default = os.path.join(os.path.dirname(default_output_dir()), "SchoolScanner")
+        for k in old.allKeys():
+            v = old.value(k)
+            if k == "out_dir" and os.path.normcase(os.path.normpath(str(v))) == os.path.normcase(old_default):
+                continue                              # the old default folder -> the new default (Documents\ScanIn)
+            s.setValue(k, v)
+        s.setValue("migrated_from_schoolscanner", True)
+    return s
+
+
 class MainWindow(QMainWindow):
     def __init__(self, camera_enabled: bool = True):
         super().__init__()
-        self.setWindowTitle("SchoolScanner — Homework Scanner")
+        self.setWindowTitle("ScanIn — Homework Scanner")
         self.resize(1440, 900)
-        self.settings = QSettings("SchoolScanner", "SchoolScanner")
+        self.settings = load_settings()
         self.pool = QThreadPool.globalInstance()
         self._signals = _TaskSignals()
         self._signals.finished.connect(self._on_task_finished)
@@ -193,7 +209,7 @@ class MainWindow(QMainWindow):
 
         # top bar
         top = QHBoxLayout()
-        brand = QLabel("SchoolScanner")
+        brand = QLabel("ScanIn")
         brand.setObjectName("brand")
         top.addWidget(brand)
         sub = QLabel("Homework scanner")
@@ -1069,7 +1085,7 @@ class MainWindow(QMainWindow):
         self._refresh_thumbs()
 
     def closeEvent(self, e):
-        if self.has_unsaved_pages() and not os.environ.get("SCHOOLSCANNER_NO_DIALOGS"):
+        if self.has_unsaved_pages() and not os.environ.get("SCANIN_NO_DIALOGS"):
             n = len(self.pages)
             r = QMessageBox.question(self, "Unsaved pages",
                                      f"{plural(n, 'scanned page')} {'has' if n == 1 else 'have'} not been "

@@ -1,1 +1,1 @@
-"""PySide6 user interface of SchoolScanner."""
+"""PySide6 user interface of ScanIn."""

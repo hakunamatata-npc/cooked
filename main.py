@@ -1,10 +1,10 @@
-"""SchoolScanner - laptop webcam homework scanner.
+"""ScanIn - laptop webcam homework scanner.
 
 Entry point. Besides the normal GUI it supports two headless verification modes that
 the build script runs against the compiled .exe:
 
-    SchoolScanner.exe --selftest OUT_DIR    # full CV pipeline + PDF on synthetic burst
-    SchoolScanner.exe --smoke-gui OUT_DIR   # opens the real window, screenshots it, exits
+    ScanIn.exe --selftest OUT_DIR    # full CV pipeline + PDF on synthetic burst
+    ScanIn.exe --smoke-gui OUT_DIR   # opens the real window, screenshots it, exits
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ import traceback
 
 from core.resources import error_log_path, log_error, resource_path  # noqa: F401  (resource_path re-exported)
 
-APP_NAME = "SchoolScanner"
+APP_NAME = "ScanIn"
 APP_VERSION = "1.6.0"
 
 
@@ -89,7 +89,7 @@ def install_excepthook():
     def hook(exc_type, exc, tb):
         text = "".join(traceback.format_exception(exc_type, exc, tb))
         path = write_error_log(text)
-        if os.environ.get("SCHOOLSCANNER_NO_DIALOGS"):
+        if os.environ.get("SCANIN_NO_DIALOGS"):
             return                                   # headless smoke tests: log only, never block
         try:
             summary = f"{exc_type.__name__}: {exc}"
@@ -190,7 +190,7 @@ def run_gui(smoke_dir: str | None = None, no_camera: bool = False) -> int:
 
     if smoke_dir:
         os.makedirs(smoke_dir, exist_ok=True)
-        os.environ["SCHOOLSCANNER_NO_DIALOGS"] = "1"
+        os.environ["SCANIN_NO_DIALOGS"] = "1"
         errors_before = _log_size()
 
         def populate():

@@ -25,9 +25,9 @@ def is_frozen() -> bool:
 
 
 def app_data_dir() -> str:
-    """Per-user writable folder (%LOCALAPPDATA%\\SchoolScanner)."""
+    """Per-user writable folder (%LOCALAPPDATA%\\ScanIn)."""
     root = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
-    path = os.path.join(root, "SchoolScanner")
+    path = os.path.join(root, "ScanIn")
     os.makedirs(path, exist_ok=True)
     return path
 
@@ -61,4 +61,4 @@ def log_error(text: str, context: str = "") -> str:
 
 def default_output_dir() -> str:
     docs = os.path.join(os.path.expanduser("~"), "Documents")
-    return os.path.join(docs if os.path.isdir(docs) else os.path.expanduser("~"), "SchoolScanner")
+    return os.path.join(docs if os.path.isdir(docs) else os.path.expanduser("~"), "ScanIn")

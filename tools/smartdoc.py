@@ -5,7 +5,7 @@ Dataset: J. Chazalon, M. Rusinol, J.-M. Ogier, J. Llados, "A Semi-Automatic Grou
 Tool for Mobile-Captured Document Segmentation", ICDAR 2015. Download (CC BY 4.0):
 https://doi.org/10.5281/zenodo.1230217  (testDataset.tar.gz: background01..05/*.avi + *.gt.xml)
 
-Split used by SchoolScanner: documents numbered 005 (30 videos, all five backgrounds) are
+Split used by ScanIn: documents numbered 005 (30 videos, all five backgrounds) are
 held out for testing; documents 001-004 (120 videos) are used for training. So every test
 page is a document the models never saw, on every desk, including the cluttered one.
 """

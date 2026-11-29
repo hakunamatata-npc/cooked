@@ -1,4 +1,6 @@
-# SchoolScanner
+# ScanIn
+
+*Formerly SchoolScanner. Settings from the old name are carried over automatically on first start.*
 
 An offline laptop scanner for handwritten homework, for schools where students don't have phones. It uses the laptop's 720p/1080p webcam, or photos imported from a camera or SD card. Each page is turned into a clean, flat, shadow-free scan, and the pages are saved as one compact A4 PDF.
 
@@ -23,12 +25,12 @@ Version 1.6 combines the two lines of work, v1.5 and the `claude/zealous-knuth-l
 
 | File | Use |
 |---|---|
-| `dist/SchoolScanner_Standalone.exe` | One file you can copy to any Windows 10/11 PC. It unpacks itself at launch, so the first start takes a few seconds. |
-| `dist/SchoolScanner/SchoolScanner.exe` | Portable folder version. Copy the whole folder. Starts almost instantly. |
+| `dist/ScanIn_Standalone.exe` | One file you can copy to any Windows 10/11 PC. It unpacks itself at launch, so the first start takes a few seconds. |
+| `dist/ScanIn/ScanIn.exe` | Portable folder version. Copy the whole folder. Starts almost instantly. |
 
 There is nothing to install and no internet connection is needed. It runs on the CPU only. With no webcam it falls back to **Import photos**, for pictures from a phone, a digital camera or a memory card.
 
-> Put the folder version somewhere with a short path, such as `C:\SchoolScanner` or the Desktop. Some bundled DLLs sit several folders deep inside it, and a very long parent path can go past Windows' 260-character limit. The standalone .exe always unpacks to a short temp path, so it isn't affected.
+> Put the folder version somewhere with a short path, such as `C:\ScanIn` or the Desktop. Some bundled DLLs sit several folders deep inside it, and a very long parent path can go past Windows' 260-character limit. The standalone .exe always unpacks to a short temp path, so it isn't affected.
 
 ### If Windows blocks it on another laptop
 
@@ -41,7 +43,7 @@ The app isn't code-signed yet, so Windows doesn't know who published it. What to
 | **"Threat found"**, or the file disappears (Defender quarantine) | Open **Windows Security → Virus & threat protection → Protection history**, select the item, then **Actions → Allow on device**. This needs an administrator; on school-managed laptops, ask IT. |
 | **"Smart App Control blocked an app"** | Unsigned apps can't run while Smart App Control is on. Use a code-signed build (below). |
 
-Prefer the **folder version** (`SchoolScanner_portable_win64.zip`). Antivirus heuristics flag it less often than the single self-extracting .exe, and it also starts faster.
+Prefer the **folder version** (`ScanIn_portable_win64.zip`). Antivirus heuristics flag it less often than the single self-extracting .exe, and it also starts faster.
 
 **Permanent fix: code signing.** Get a code-signing certificate. Options include Microsoft Trusted Signing / Artifact Signing (a low monthly fee after identity checks), an OV certificate, or a certificate your school's IT deploys to its own laptops. Then build with `set SIGN_ARGS=...` and `build_exe.bat` signs both executables. You can also report a false positive for a specific build at <https://www.microsoft.com/wdsi/filesubmission>.
 
@@ -66,7 +68,7 @@ Prefer the **folder version** (`SchoolScanner_portable_win64.zip`). Antivirus he
    - **Remove fingers / hands** (on by default) replaces fingers holding the page with blank paper.
 
    Press **Enter** to accept and scan the next page.
-5. Fill in the name, subject and title, then press **Ctrl+S**. The file is saved as `StudentName_Subject_Homework_YYYY-MM-DD.pdf` in `Documents\SchoolScanner`.
+5. Fill in the name, subject and title, then press **Ctrl+S**. The file is saved as `StudentName_Subject_Homework_YYYY-MM-DD.pdf` in `Documents\ScanIn`.
 6. Click **New student** for the next person in line.
 
 Imported photos follow the same crop mode, and their EXIF orientation is applied, so sideways phone photos come in upright.
@@ -118,7 +120,7 @@ Presets: **Natural Color** (default, keeps all colours), **Auto-Optimal**, **Mag
 build_exe.bat
 ```
 
-The script creates or reuses `.venv` and installs the pinned `requirements.txt`. It then generates the icon, runs `test_pipeline.py` (81 checks on synthetic pages with known ground truth: fingers on the page edge, a second sheet nearby, grid copybooks and ruled pages seen through a webcam, letters that must stay apart on blurry webcam pages, Natural Color, stroke weight, crop modes, EXIF, the auto-capture gate, settings changed mid-render, light notebook lines, and the resolution enhancer against cubic interpolation) and `test_ui.py` (20 checks that drive the real window offscreen with a fake camera: batch import order, New student, quick edits before Enter or Save, the unsaved-pages warning, camera errors and a camera driver that never returns), and runs PyInstaller with `SchoolScanner.spec`, which builds both outputs from one analysis. Finally it runs `--selftest` inside both compiled executables and checks that each one loads the resolution enhancer and writes a PDF. It also opens the real window once with `--smoke-gui`, which fails the build if anything is logged as an error, including on close.
+The script creates or reuses `.venv` and installs the pinned `requirements.txt`. It then generates the icon, runs `test_pipeline.py` (81 checks on synthetic pages with known ground truth: fingers on the page edge, a second sheet nearby, grid copybooks and ruled pages seen through a webcam, letters that must stay apart on blurry webcam pages, Natural Color, stroke weight, crop modes, EXIF, the auto-capture gate, settings changed mid-render, light notebook lines, and the resolution enhancer against cubic interpolation) and `test_ui.py` (20 checks that drive the real window offscreen with a fake camera: batch import order, New student, quick edits before Enter or Save, the unsaved-pages warning, camera errors and a camera driver that never returns), and runs PyInstaller with `ScanIn.spec`, which builds both outputs from one analysis. Finally it runs `--selftest` inside both compiled executables and checks that each one loads the resolution enhancer and writes a PDF. It also opens the real window once with `--smoke-gui`, which fails the build if anything is logged as an error, including on close.
 
 The trained model, `models/ink_enhancer.onnx`, is committed, so a normal build doesn't need PyTorch. It's the v1.2 network, trained on the earlier stroke generator.
 
@@ -143,11 +145,11 @@ python main.py                       :: run from source
 python main.py --no-camera           :: import only
 python test_pipeline.py --save out   :: tests + intermediate images
 python test_ui.py                    :: offscreen GUI + camera-thread regression tests
-SchoolScanner.exe --selftest DIR     :: headless pipeline check inside the .exe
-SchoolScanner.exe --smoke-gui DIR    :: opens the real window with demo pages, saves a screenshot, exits
+ScanIn.exe --selftest DIR     :: headless pipeline check inside the .exe
+ScanIn.exe --smoke-gui DIR    :: opens the real window with demo pages, saves a screenshot, exits
 ```
 
-Errors in the GUI show a friendly dialog. Full tracebacks go to `scanner_error.log` next to the .exe, or to `%LOCALAPPDATA%\SchoolScanner` if that folder is read-only.
+Errors in the GUI show a friendly dialog. Full tracebacks go to `scanner_error.log` next to the .exe, or to `%LOCALAPPDATA%\ScanIn` if that folder is read-only.
 
 ## Project layout
 

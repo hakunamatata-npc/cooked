@@ -1,4 +1,4 @@
-"""Train SchoolScanner's page segmenter on REAL photos and export it to ONNX.
+"""Train ScanIn's page segmenter on REAL photos and export it to ONNX.
 
 The network marks, for every pixel of a small copy of the camera frame, how likely it is to
 belong to the page. The page detector (core/document_detector.py) turns that map into
@@ -225,9 +225,9 @@ def export_onnx(params, state, path):
     graph = helper.make_graph(nodes, "page_segmenter",
                               [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 3, "H", "W"])],
                               [helper.make_tensor_value_info("page", TensorProto.FLOAT, [1, 1, "H", "W"])], inits)
-    model = helper.make_model(graph, producer_name="SchoolScanner", opset_imports=[helper.make_opsetid("", 13)])
+    model = helper.make_model(graph, producer_name="ScanIn", opset_imports=[helper.make_opsetid("", 13)])
     model.ir_version = 8
-    model.doc_string = ("SchoolScanner page segmenter. Trained on SmartDoc 2015 Challenge 1 real frames "
+    model.doc_string = ("ScanIn page segmenter. Trained on SmartDoc 2015 Challenge 1 real frames "
                         "(CC BY 4.0, Chazalon et al., ICDAR 2015). Input BGR/255-0.5, H and W multiples of 16.")
     onnx.checker.check_model(model)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

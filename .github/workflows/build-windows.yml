@@ -37,15 +37,15 @@ jobs:
       - name: Upload standalone .exe
         uses: actions/upload-artifact@v4
         with:
-          name: SchoolScanner_Standalone
-          path: dist/SchoolScanner_Standalone.exe
+          name: ScanIn_Standalone
+          path: dist/ScanIn_Standalone.exe
           retention-days: 30
 
       - name: Upload portable folder
         uses: actions/upload-artifact@v4
         with:
-          name: SchoolScanner_portable
-          path: dist/SchoolScanner/
+          name: ScanIn_portable
+          path: dist/ScanIn/
           retention-days: 30
 
       - name: Upload self-test results

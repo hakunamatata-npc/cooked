@@ -43,7 +43,7 @@ def main():
     for src, name in FONTS.items():
         dst = os.path.join(OUT, name)
         if not os.path.exists(dst):
-            req = urllib.request.Request(BASE + src, headers={"User-Agent": "SchoolScanner-build"})
+            req = urllib.request.Request(BASE + src, headers={"User-Agent": "ScanIn-build"})
             with urllib.request.urlopen(req, timeout=60) as r, open(dst, "wb") as fh:
                 fh.write(r.read())
         total += os.path.getsize(dst)

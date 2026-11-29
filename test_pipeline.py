@@ -204,7 +204,7 @@ def test_import_and_pdf(burst_page, flat_outputs, save_dir):
     imp = process_image(scene.astype(np.uint8), "photo.jpg")
     check("imported photo processed", imp.detected and imp.result is not None,
           f"profile={imp.decision.profile} size={imp.result.shape[1]}x{imp.result.shape[0]} {imp.timings}")
-    out_dir = save_dir or tempfile.mkdtemp(prefix="schoolscanner_")
+    out_dir = save_dir or tempfile.mkdtemp(prefix="scanin_")
     name = build_filename("Ada Lovelace", "Physics", "Homework", "2026-11-28")
     check("filename format", name == "AdaLovelace_Physics_Homework_2026-11-28.pdf", name)
     burst_page.rotation = 90

@@ -1,4 +1,4 @@
-"""Train SchoolScanner's handwriting recogniser on REAL handwriting and export it to ONNX.
+"""Train ScanIn's handwriting recogniser on REAL handwriting and export it to ONNX.
 
 Data: the IAM handwriting database, line level (657 writers, real pen-on-paper forms,
 scanned), as published at https://huggingface.co/datasets/Teklia/IAM-line. Only real
@@ -275,9 +275,9 @@ def export_onnx(params, state, path: str):
                               [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 1, HEIGHT, "W"])],
                               [helper.make_tensor_value_info("scores", TensorProto.FLOAT, [1, NUM_CLASSES, 1, "T"])],
                               inits)
-    model = helper.make_model(graph, producer_name="SchoolScanner", opset_imports=[helper.make_opsetid("", 13)])
+    model = helper.make_model(graph, producer_name="ScanIn", opset_imports=[helper.make_opsetid("", 13)])
     model.ir_version = 8
-    model.doc_string = ("SchoolScanner handwriting recogniser (CTC). Trained on the IAM handwriting database "
+    model.doc_string = ("ScanIn handwriting recogniser (CTC). Trained on the IAM handwriting database "
                         "(real handwriting, non-commercial research/teaching use). Charset: " + CHARSET)
     onnx.checker.check_model(model)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)

@@ -18,10 +18,10 @@ import time
 import traceback
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-os.environ.pop("SCHOOLSCANNER_NO_DIALOGS", None)      # dialogs are intercepted below instead
+os.environ.pop("SCANIN_NO_DIALOGS", None)      # dialogs are intercepted below instead
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-TMP = tempfile.mkdtemp(prefix="schoolscanner_ui_")
+TMP = tempfile.mkdtemp(prefix="scanin_ui_")
 os.chdir(TMP)                                         # scanner_error.log is written here
 
 import cv2  # noqa: E402
@@ -331,7 +331,7 @@ def test_stuck_driver():
     print("\n[4] Camera driver that never returns")
     child = textwrap.dedent(f"""
         import os, sys, time
-        os.environ["QT_QPA_PLATFORM"] = "offscreen"; os.environ["SCHOOLSCANNER_NO_DIALOGS"] = "1"
+        os.environ["QT_QPA_PLATFORM"] = "offscreen"; os.environ["SCANIN_NO_DIALOGS"] = "1"
         sys.path.insert(0, {ROOT!r}); os.chdir({TMP!r})
         from PySide6.QtCore import QSettings
         from PySide6.QtWidgets import QApplication

@@ -1,4 +1,4 @@
-"""Train SchoolScanner's page super-resolution network (2x) and export it to ONNX.
+"""Train ScanIn's page super-resolution network (2x) and export it to ONNX.
 
 The app flattens each page at the camera's native resolution and then enlarges it 2x with
 this network instead of plain cubic interpolation. The network is trained here, on pages
@@ -390,9 +390,9 @@ def export_onnx(params, path: str):
                               [helper.make_tensor_value_info("input", TensorProto.FLOAT, [1, 1, "H", "W"])],
                               [helper.make_tensor_value_info("residual", TensorProto.FLOAT,
                                                              [1, SCALE * SCALE, "H", "W"])], inits)
-    model = helper.make_model(graph, producer_name="SchoolScanner", opset_imports=[helper.make_opsetid("", 13)])
+    model = helper.make_model(graph, producer_name="ScanIn", opset_imports=[helper.make_opsetid("", 13)])
     model.ir_version = 8
-    model.doc_string = "SchoolScanner page super-resolution x2 (FSRCNN-style residual), trained on homework pages"
+    model.doc_string = "ScanIn page super-resolution x2 (FSRCNN-style residual), trained on homework pages"
     onnx.checker.check_model(model)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     onnx.save(model, path)

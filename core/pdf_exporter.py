@@ -147,7 +147,7 @@ def _write_pdf_with_text(images, blobs, texts, path):
     out.write(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode())
     for off in offsets:
         out.write(f"{off:010d} 00000 n \n".encode())
-    out.write(f"trailer\n<< /Size {len(objs) + 1} /Root {catalog} 0 R /Producer (SchoolScanner) >>\n"
+    out.write(f"trailer\n<< /Size {len(objs) + 1} /Root {catalog} 0 R /Producer (ScanIn) >>\n"
               f"startxref\n{xref}\n%%EOF\n".encode())
     with open(path, "wb") as fh:
         fh.write(out.getvalue())
