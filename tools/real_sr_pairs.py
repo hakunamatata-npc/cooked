@@ -9,7 +9,9 @@ flattened at twice the input's resolution, aligned to it with sub-pixel accuracy
 homography) and matched in brightness. Input and target are both real camera images - real
 optics, sensor noise, video compression and lighting; nothing is simulated.
 
-    python tools/real_sr_pairs.py --smartdoc DIR/testDataset --split train --out pairs_train.npz
+    python tools/real_sr_pairs.py --smartdoc DIR/testDataset --split train --docs 001,002,003 --out pairs_train.npz
+    python tools/real_sr_pairs.py --smartdoc DIR/testDataset --split train --docs 004 --out pairs_val.npz
+    python tools/real_sr_pairs.py --smartdoc DIR/testDataset --split test --per-doc 4 --out pairs_test.npz
 """
 from __future__ import annotations
 
@@ -93,12 +95,13 @@ def make_pair(lr_frame, lr_q, sources, min_sources=5):
     return lr, hr, float(np.mean(ccs)), len(stack)
 
 
-def build(root, split, per_doc, n_sources=12, seed=0):
-    """Pairs per document across desks 01-04 (desk 05 has objects lying on the pages)."""
+def build(root, split, per_doc, n_sources=12, seed=0, only=None):
+    """Pairs per document across desks 01-04 (desk 05 has objects lying on the pages).
+    ``only``: document numbers to use (e.g. {"001", "002", "003"}), default all of the split."""
     rng = np.random.default_rng(seed)
     docs: dict[str, list] = {}
     for avi, gt in smartdoc.videos(root, split):
-        if "background05" in avi:
+        if "background05" in avi or (only and os.path.basename(avi)[:-4][-3:] not in only):
             continue
         docs.setdefault(os.path.basename(avi)[:-4], []).append((avi, gt))
     out = []
@@ -146,9 +149,10 @@ def main():
     ap.add_argument("--smartdoc", required=True)
     ap.add_argument("--split", default="train")
     ap.add_argument("--per-doc", type=int, default=6)
+    ap.add_argument("--docs", help="comma-separated document numbers, e.g. 001,002,003 (default: whole split)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
-    pairs = build(args.smartdoc, args.split, args.per_doc)
+    pairs = build(args.smartdoc, args.split, args.per_doc, only=set(args.docs.split(",")) if args.docs else None)
     arrays = {}
     for k, (lr, hr, _cc, _n) in enumerate(pairs):
         arrays[f"lr{k}"], arrays[f"hr{k}"] = lr, hr

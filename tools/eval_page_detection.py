@@ -1,6 +1,6 @@
 """Measure page-corner detection on real photos: SmartDoc 2015 Challenge 1, held-out documents.
 
-    python tools/eval_page_detection.py --smartdoc DIR/testDataset [--every 10] [--split test]
+    python tools/eval_page_detection.py --smartdoc DIR/testDataset [--every 10] [--split test] [--no-learned]
 
 Reports the SmartDoc Jaccard index (mean, and share of frames >= 0.90) per background.
 """
@@ -27,6 +27,7 @@ def main():
     ap.add_argument("--split", default="test")
     ap.add_argument("--every", type=int, default=10)
     ap.add_argument("--fast", action="store_true", help="the live-preview detector (no refinement)")
+    ap.add_argument("--no-learned", action="store_true", help="edge evidence only (no page segmenter)")
     args = ap.parse_args()
     per_bg: dict[str, list] = {}
     ms = []
@@ -34,7 +35,7 @@ def main():
         bg = os.path.basename(os.path.dirname(avi))
         for _i, frame, quad in smartdoc.frames(avi, gt, args.every):
             t0 = time.perf_counter()
-            q, _info = find_document_quad(frame, fast=args.fast)
+            q, _info = find_document_quad(frame, fast=args.fast, use_learned=not args.no_learned)
             ms.append((time.perf_counter() - t0) * 1000)
             per_bg.setdefault(bg, []).append(smartdoc.jaccard(quad, q))
     allj = np.concatenate([np.array(v) for v in per_bg.values()])

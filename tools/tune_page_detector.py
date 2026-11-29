@@ -51,8 +51,12 @@ def main():
     print(f"edge score only: Jaccard {np.mean([max(fr, key=lambda r: r[0])[2] if fr else 0 for fr in rows]):.3f}")
 
     def run(p, f, r):
-        js = [fr[int(np.argmax([0.6 * x[1] ** p * (f + (1 - f) * min(1, x[0] / r)) for x in fr]))][2] if fr else 0.0
-              for fr in rows]
+        # exactly D._combine, and a frame whose best score is below D.MIN_CONFIDENCE is a miss
+        js = []
+        for fr in rows:
+            sc = [D.SEG_SCALE * x[1] ** p * (f + (1 - f) * min(1, x[0] / r)) for x in fr]
+            k = int(np.argmax(sc)) if fr else -1
+            js.append(fr[k][2] if fr and sc[k] >= D.MIN_CONFIDENCE else 0.0)
         return float(np.mean(js)), float(np.mean(np.array(js) >= 0.9))
 
     res = sorted(((run(p, f, r), p, f, r) for p, f, r in
